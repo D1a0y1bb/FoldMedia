@@ -1,5 +1,8 @@
 package com.foldmedia.app.ui.screens
 
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -25,10 +28,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.Composable
@@ -50,16 +55,19 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
 import com.foldmedia.app.BuildConfig
 import com.foldmedia.app.engine.YtDlpEngine
 import com.foldmedia.app.model.DownloadStatus
 import com.foldmedia.app.model.DownloadTask
 import com.foldmedia.app.model.LivePhotoSaveMode
+import com.foldmedia.app.model.MediaKind
 import com.foldmedia.app.model.PlatformType
+import com.foldmedia.app.model.SubtitleBandPreset
 import com.foldmedia.app.model.VideoSubtitleRemoveMode
 import com.foldmedia.app.ui.MainUiState
+import com.foldmedia.app.ui.components.FallbackAsyncImage
 import com.foldmedia.app.ui.components.KindBadgePill
+import com.foldmedia.app.ui.components.buildMediaImageCandidates
 import com.foldmedia.app.ui.components.isNativeAppInstalled
 import com.foldmedia.app.ui.components.launchNativePlatformApp
 import com.foldmedia.app.ui.fold.FoldPreviewOverride
@@ -78,6 +86,8 @@ fun TasksScreen(
     uiState: MainUiState,
     foldMetrics: FoldableUiMetrics,
     onClearFinished: () -> Unit,
+    onRetryTask: (String) -> Unit,
+    onCancelTask: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -85,7 +95,12 @@ fun TasksScreen(
             .fillMaxSize()
             .padding(horizontal = 16.dp, vertical = 6.dp)
     ) {
-        if (uiState.tasks.any { it.status == DownloadStatus.COMPLETED || it.status == DownloadStatus.FAILED }) {
+        val hasFinished = uiState.tasks.any {
+            it.status == DownloadStatus.COMPLETED ||
+                it.status == DownloadStatus.FAILED ||
+                it.status == DownloadStatus.CANCELLED
+        }
+        if (hasFinished) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -146,6 +161,8 @@ fun TasksScreen(
                     rowTasks.forEach { task ->
                         TaskItemCard(
                             task = task,
+                            onRetry = { onRetryTask(task.id) },
+                            onCancel = { onCancelTask(task.id) },
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -161,8 +178,16 @@ fun TasksScreen(
 @Composable
 private fun TaskItemCard(
     task: DownloadTask,
+    onRetry: () -> Unit,
+    onCancel: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val isInProgress = task.status == DownloadStatus.QUEUED ||
+        task.status == DownloadStatus.DOWNLOADING ||
+        task.status == DownloadStatus.MERGING_LIVE_PHOTO ||
+        task.status == DownloadStatus.SAVING_TO_GALLERY
+
     Card(modifier = modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -179,9 +204,12 @@ private fun TaskItemCard(
                         .background(MiuixTheme.colorScheme.secondaryContainer),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (!task.item.imageUrl.isNullOrBlank()) {
-                        AsyncImage(
-                            model = task.item.imageUrl,
+                    val candidates = remember(task.item.id, task.item.imageUrl, task.item.backupImageUrls) {
+                        buildMediaImageCandidates(task.item)
+                    }
+                    if (candidates.isNotEmpty()) {
+                        FallbackAsyncImage(
+                            urls = candidates,
                             contentDescription = task.item.title,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
@@ -232,6 +260,11 @@ private fun TaskItemCard(
                         contentDescription = null,
                         tint = FoldColors.DangerRed
                     )
+                    DownloadStatus.CANCELLED -> Text(
+                        text = "已取消",
+                        fontSize = 11.sp,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                    )
                     else -> Text(
                         text = "${(task.progress * 100).toInt()}%",
                         fontSize = 12.sp,
@@ -241,7 +274,7 @@ private fun TaskItemCard(
                 }
             }
 
-            if (task.status != DownloadStatus.COMPLETED && task.status != DownloadStatus.FAILED) {
+            if (isInProgress) {
                 LinearProgressIndicator(
                     progress = { task.progress.coerceIn(0.05f, 1f) },
                     modifier = Modifier
@@ -251,7 +284,116 @@ private fun TaskItemCard(
                     color = FoldColors.HyperBlue
                 )
             }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                when {
+                    isInProgress -> {
+                        TaskActionChip(
+                            label = "取消任务",
+                            icon = Icons.Rounded.Close,
+                            tint = FoldColors.DangerRed,
+                            onClick = onCancel
+                        )
+                    }
+                    task.status == DownloadStatus.FAILED || task.status == DownloadStatus.CANCELLED -> {
+                        TaskActionChip(
+                            label = "重试下载",
+                            icon = Icons.Rounded.Refresh,
+                            tint = FoldColors.HyperBlue,
+                            onClick = onRetry
+                        )
+                    }
+                    task.status == DownloadStatus.COMPLETED && task.savedUris.isNotEmpty() -> {
+                        val firstUri = remember(task.savedUris) { Uri.parse(task.savedUris.first()) }
+                        val mime = remember(task.item.kind) {
+                            when (task.item.kind) {
+                                MediaKind.VIDEO -> "video/*"
+                                MediaKind.AUDIO -> "audio/*"
+                                else -> "image/*"
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TaskActionChip(
+                                label = "查看",
+                                icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                                tint = FoldColors.HyperBlue,
+                                onClick = {
+                                    val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                                        setDataAndType(firstUri, mime)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    runCatching { context.startActivity(viewIntent) }
+                                        .onFailure {
+                                            Toast.makeText(context, "未找到可打开该文件的应用", Toast.LENGTH_SHORT).show()
+                                        }
+                                }
+                            )
+                            TaskActionChip(
+                                label = "分享",
+                                icon = Icons.Rounded.Share,
+                                tint = FoldColors.HyperBlue,
+                                onClick = {
+                                    val uris = ArrayList(task.savedUris.map(Uri::parse))
+                                    val shareIntent = if (uris.size <= 1) {
+                                        Intent(Intent.ACTION_SEND).apply {
+                                            type = mime
+                                            putExtra(Intent.EXTRA_STREAM, uris.first())
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                    } else {
+                                        Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                                            type = "*/*"
+                                            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                    }
+                                    runCatching {
+                                        context.startActivity(Intent.createChooser(shareIntent, "分享到"))
+                                    }.onFailure {
+                                        Toast.makeText(context, "无法唤起系统分享", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+            }
         }
+    }
+}
+
+@Composable
+private fun TaskActionChip(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    tint: Color,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(tint.copy(alpha = 0.1f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(13.dp)
+        )
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            color = tint
+        )
     }
 }
 
@@ -267,6 +409,8 @@ fun EnginesAndAccountsScreen(
     onSaveManualCookie: (PlatformType, String) -> Unit,
     onChangeLivePhotoMode: (LivePhotoSaveMode) -> Unit,
     onChangeSubtitleRemoveMode: (VideoSubtitleRemoveMode) -> Unit,
+    onChangeSubtitleBandPreset: (SubtitleBandPreset) -> Unit,
+    onToggleConvertHeicToJpeg: (Boolean) -> Unit,
     onChangeFoldOverride: (FoldPreviewOverride) -> Unit,
     onCheckAppUpdate: () -> Unit,
     onOpenUpdateDialog: () -> Unit,
@@ -275,6 +419,8 @@ fun EnginesAndAccountsScreen(
     val platforms = listOf(
         PlatformType.XIAOHONGSHU,
         PlatformType.DOUYIN,
+        PlatformType.BILIBILI,
+        PlatformType.WEIBO,
         PlatformType.X_TWITTER,
         PlatformType.YOUTUBE
     )
@@ -304,6 +450,8 @@ fun EnginesAndAccountsScreen(
                         onChangeFoldOverride = onChangeFoldOverride,
                         onChangeLivePhotoMode = onChangeLivePhotoMode,
                         onChangeSubtitleRemoveMode = onChangeSubtitleRemoveMode,
+                        onChangeSubtitleBandPreset = onChangeSubtitleBandPreset,
+                        onToggleConvertHeicToJpeg = onToggleConvertHeicToJpeg,
                         onUpdateEngine = onUpdateEngine,
                         onCheckAppUpdate = onCheckAppUpdate,
                         onOpenUpdateDialog = onOpenUpdateDialog,
@@ -325,8 +473,7 @@ fun EnginesAndAccountsScreen(
                             hasCookie = uiState.cookieStatusMap[platform] == true,
                             onOpenLogin = { onOpenLogin(platform) },
                             onClearLogin = { onClearLogin(platform) },
-                            onSaveManualCookie = { onSaveManualCookie(platform, it) },
-                            modifier = Modifier.weight(1f)
+                            onSaveManualCookie = { onSaveManualCookie(platform, it) }
                         )
                     }
                 }
@@ -350,6 +497,8 @@ fun EnginesAndAccountsScreen(
                 onChangeFoldOverride = onChangeFoldOverride,
                 onChangeLivePhotoMode = onChangeLivePhotoMode,
                 onChangeSubtitleRemoveMode = onChangeSubtitleRemoveMode,
+                onChangeSubtitleBandPreset = onChangeSubtitleBandPreset,
+                onToggleConvertHeicToJpeg = onToggleConvertHeicToJpeg,
                 onUpdateEngine = onUpdateEngine,
                 onCheckAppUpdate = onCheckAppUpdate,
                 onOpenUpdateDialog = onOpenUpdateDialog
@@ -389,6 +538,8 @@ private fun UnifiedSettingsCard(
     onChangeFoldOverride: (FoldPreviewOverride) -> Unit,
     onChangeLivePhotoMode: (LivePhotoSaveMode) -> Unit,
     onChangeSubtitleRemoveMode: (VideoSubtitleRemoveMode) -> Unit,
+    onChangeSubtitleBandPreset: (SubtitleBandPreset) -> Unit,
+    onToggleConvertHeicToJpeg: (Boolean) -> Unit,
     onUpdateEngine: (Boolean) -> Unit,
     onCheckAppUpdate: () -> Unit,
     onOpenUpdateDialog: () -> Unit,
@@ -487,7 +638,64 @@ private fun UnifiedSettingsCard(
                             }
                         }
                     }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SubtitleBandPreset.entries.forEach { preset ->
+                            val selected = uiState.subtitleBandPreset == preset
+                            SelectableChip(
+                                label = preset.label,
+                                selected = selected,
+                                onClick = { onChangeSubtitleBandPreset(preset) },
+                                centerText = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
                 }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(
+                        if (uiState.convertHeicToJpeg) FoldColors.HyperBlue.copy(alpha = 0.12f)
+                        else MiuixTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
+                    )
+                    .clickable { onToggleConvertHeicToJpeg(!uiState.convertHeicToJpeg) }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "HEIC / AVIF 原图自动转兼容 JPG",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = if (uiState.convertHeicToJpeg) {
+                            "已开启：保存前转为标准 JPG，分享微信/外部软件更兼容"
+                        } else {
+                            "已关闭：直存无损 HEIC/AVIF 原文件（按真实格式后缀保存）"
+                        },
+                        fontSize = 11.sp,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                    )
+                }
+                Text(
+                    text = if (uiState.convertHeicToJpeg) "已开启" else "原片直存",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (uiState.convertHeicToJpeg) FoldColors.HyperBlue else MiuixTheme.colorScheme.onSurfaceVariantSummary
+                )
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

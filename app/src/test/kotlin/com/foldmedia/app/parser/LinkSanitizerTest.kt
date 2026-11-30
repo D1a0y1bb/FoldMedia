@@ -118,4 +118,32 @@ class LinkSanitizerTest {
         )
         assertEquals("6b01911b000000002a038edc", LinkSanitizer.extractXhsNoteId(unwrapped))
     }
+
+    @Test
+    fun detectsBilibiliWeiboAndMultipleBatchUrls() {
+        val biliUrl = "【测试视频】 https://www.bilibili.com/video/BV1xx411c7mD/?spm_id_from=333.337"
+        val cleanBili = LinkSanitizer.extractCleanUrl(biliUrl)!!
+        assertEquals(PlatformType.BILIBILI, LinkSanitizer.detectPlatform(cleanBili))
+        assertEquals("BV1xx411c7mD", LinkSanitizer.extractBilibiliBvid(cleanBili))
+        assertTrue(LinkSanitizer.isShortRedirectUrl("https://b23.tv/abcXYZ"))
+
+        val weiboMobile = "https://m.weibo.cn/detail/5012345678901234"
+        assertEquals(PlatformType.WEIBO, LinkSanitizer.detectPlatform(weiboMobile))
+        assertEquals("5012345678901234", LinkSanitizer.extractWeiboStatusId(weiboMobile))
+        assertEquals("Pf9x2aBc", LinkSanitizer.extractWeiboStatusId("https://weibo.com/12345678/Pf9x2aBc?refer_flag=1"))
+        assertTrue(LinkSanitizer.isShortRedirectUrl("https://t.cn/A6XYZ"))
+
+        val multi = """
+            第一条：https://www.bilibili.com/video/BV1xx411c7mD，
+            第二条：https://m.weibo.cn/detail/5012345678901234！
+            重复：https://www.bilibili.com/video/BV1xx411c7mD
+        """.trimIndent()
+        assertEquals(
+            listOf(
+                "https://www.bilibili.com/video/BV1xx411c7mD",
+                "https://m.weibo.cn/detail/5012345678901234"
+            ),
+            LinkSanitizer.extractAllCleanUrls(multi)
+        )
+    }
 }

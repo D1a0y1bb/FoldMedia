@@ -177,36 +177,6 @@ class GalleryMediaSaver(private val context: Context) {
         }
     }
 
-    private fun detectImageType(bytes: ByteArray, hint: String?): Pair<String, String> {
-        if (XiaomiMotionPhotoBuilder.isJpeg(bytes)) return "jpg" to "image/jpeg"
-        if (bytes.size >= 6 &&
-            bytes[0] == 'G'.code.toByte() && bytes[1] == 'I'.code.toByte() && bytes[2] == 'F'.code.toByte() &&
-            bytes[3] == '8'.code.toByte() &&
-            (bytes[4] == '7'.code.toByte() || bytes[4] == '9'.code.toByte()) &&
-            bytes[5] == 'a'.code.toByte()
-        ) {
-            return "gif" to "image/gif"
-        }
-        if (bytes.size >= 12 &&
-            bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
-            bytes[8] == 'W'.code.toByte() && bytes[9] == 'E'.code.toByte()
-        ) {
-            return "webp" to "image/webp"
-        }
-        if (bytes.size >= 8 &&
-            (bytes[0].toInt() and 0xFF) == 0x89 &&
-            bytes[1] == 'P'.code.toByte() && bytes[2] == 'N'.code.toByte() && bytes[3] == 'G'.code.toByte()
-        ) {
-            return "png" to "image/png"
-        }
-        return when (hint?.lowercase()) {
-            "gif" -> "gif" to "image/gif"
-            "png" -> "png" to "image/png"
-            "webp" -> "webp" to "image/webp"
-            else -> "jpg" to "image/jpeg"
-        }
-    }
-
     private fun sanitizeFilename(raw: String): String {
         val cleaned = raw.replace(Regex("""[\\/:*?"<>|\r\n]+"""), "_").trim('_', ' ')
         return cleaned.take(64).ifBlank { "foldmedia_${System.currentTimeMillis()}" }
@@ -216,4 +186,63 @@ class GalleryMediaSaver(private val context: Context) {
         val uri: Uri,
         val displayPath: String
     )
+
+    companion object {
+        private val HEIC_BRANDS = setOf(
+            "heic", "heix", "hevc", "hevx", "heim", "heis", "hevm", "hevs", "mif1", "msf1"
+        )
+        private val AVIF_BRANDS = setOf("avif", "avis")
+
+        /**
+         * Detects image format via binary magic bytes before falling back to an extension hint.
+         */
+        internal fun detectImageType(bytes: ByteArray, hint: String?): Pair<String, String> {
+            if (XiaomiMotionPhotoBuilder.isJpeg(bytes)) return "jpg" to "image/jpeg"
+            if (bytes.size >= 6 &&
+                bytes[0] == 'G'.code.toByte() && bytes[1] == 'I'.code.toByte() && bytes[2] == 'F'.code.toByte() &&
+                bytes[3] == '8'.code.toByte() &&
+                (bytes[4] == '7'.code.toByte() || bytes[4] == '9'.code.toByte()) &&
+                bytes[5] == 'a'.code.toByte()
+            ) {
+                return "gif" to "image/gif"
+            }
+            if (bytes.size >= 12 &&
+                bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
+                bytes[8] == 'W'.code.toByte() && bytes[9] == 'E'.code.toByte()
+            ) {
+                return "webp" to "image/webp"
+            }
+            if (bytes.size >= 8 &&
+                (bytes[0].toInt() and 0xFF) == 0x89 &&
+                bytes[1] == 'P'.code.toByte() && bytes[2] == 'N'.code.toByte() && bytes[3] == 'G'.code.toByte()
+            ) {
+                return "png" to "image/png"
+            }
+            if (bytes.size >= 12 &&
+                bytes[4] == 'f'.code.toByte() && bytes[5] == 't'.code.toByte() &&
+                bytes[6] == 'y'.code.toByte() && bytes[7] == 'p'.code.toByte()
+            ) {
+                val majorBrand = String(bytes, 8, 4, Charsets.US_ASCII).lowercase()
+                if (majorBrand in AVIF_BRANDS) return "avif" to "image/avif"
+                if (majorBrand in HEIC_BRANDS) return "heic" to "image/heic"
+
+                val scanLimit = minOf(bytes.size - 4, 64)
+                var offset = 16
+                while (offset <= scanLimit) {
+                    val compat = String(bytes, offset, 4, Charsets.US_ASCII).lowercase()
+                    if (compat in AVIF_BRANDS) return "avif" to "image/avif"
+                    if (compat in HEIC_BRANDS) return "heic" to "image/heic"
+                    offset += 4
+                }
+            }
+            return when (hint?.lowercase()) {
+                "gif" -> "gif" to "image/gif"
+                "png" -> "png" to "image/png"
+                "webp" -> "webp" to "image/webp"
+                "avif" -> "avif" to "image/avif"
+                "heic", "heif" -> "heic" to "image/heic"
+                else -> "jpg" to "image/jpeg"
+            }
+        }
+    }
 }

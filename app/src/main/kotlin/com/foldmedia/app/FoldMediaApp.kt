@@ -6,6 +6,7 @@ import com.foldmedia.app.media.GalleryMediaSaver
 import com.foldmedia.app.parser.MediaExtractorRepository
 import com.foldmedia.app.parser.WebViewBridgeExtractor
 import com.foldmedia.app.storage.CookieVault
+import com.foldmedia.app.storage.LocalHistoryStore
 import com.foldmedia.app.update.AppUpdateManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -29,6 +30,7 @@ class FoldMediaApp : Application() {
     }
 
     val cookieVault: CookieVault by lazy { CookieVault(this) }
+    val historyStore: LocalHistoryStore by lazy { LocalHistoryStore(this) }
     val ytDlpEngine: YtDlpEngine by lazy { YtDlpEngine(this) }
     val webViewBridge: WebViewBridgeExtractor by lazy { WebViewBridgeExtractor(this) }
     val mediaSaver: GalleryMediaSaver by lazy { GalleryMediaSaver(this) }

@@ -20,9 +20,15 @@ class YtDlpEngineTest {
         assertTrue(portraitDelogo!!.startsWith("delogo="))
 
         val landscape4kDelogo = YtDlpEngine.buildSubtitleRemovalFilter(3840, 2160, VideoSubtitleRemoveMode.DELOGO_BOTTOM)
-        assertEquals("delogo=x=307:y=1814:w=3226:h=342", landscape4kDelogo)
+        assertEquals("delogo=x=307:y=1856:w=3226:h=302", landscape4kDelogo)
 
-        val oddHeightCrop = YtDlpEngine.buildSubtitleRemovalFilter(720, 1281, VideoSubtitleRemoveMode.CROP_BOTTOM)
+        val compactDelogo = YtDlpEngine.buildSubtitleRemovalFilter(1000, 1000, VideoSubtitleRemoveMode.DELOGO_BOTTOM, bandRatio = 0.10f)
+        assertEquals("delogo=x=80:y=898:w=840:h=100", compactDelogo)
+
+        val oddHeightCrop = YtDlpEngine.buildSubtitleRemovalFilter(720, 1281, VideoSubtitleRemoveMode.CROP_BOTTOM, bandRatio = 0.14f)
         assertEquals("crop=iw:1100:0:0", oddHeightCrop)
+
+        val tallCrop = YtDlpEngine.buildSubtitleRemovalFilter(1080, 1000, VideoSubtitleRemoveMode.CROP_BOTTOM, bandRatio = 0.20f)
+        assertEquals("crop=iw:800:0:0", tallCrop)
     }
 }

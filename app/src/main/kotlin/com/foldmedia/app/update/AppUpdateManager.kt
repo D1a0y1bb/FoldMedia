@@ -54,25 +54,120 @@ class AppUpdateManager(
         .readTimeout(45, TimeUnit.SECONDS)
         .build()
 
+    private val noRedirectClient: OkHttpClient = updateHttpClient.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
+    private val cacheDir: File by lazy {
+        File(appContext.filesDir, "update_cache").apply { mkdirs() }
+    }
+    private val cachedJsonFile: File get() = File(cacheDir, "latest_release.json")
+    private val cachedEtagFile: File get() = File(cacheDir, "latest_release.etag")
+
     suspend fun checkLatestRelease(
         currentVersion: String = BuildConfig.VERSION_NAME
     ): Result<AppReleaseInfo?> = withContext(Dispatchers.IO) {
-        runCatching {
+        val supportedAbis = Build.SUPPORTED_ABIS.toList()
+        var lastError: Throwable? = null
+
+        val primaryResult = runCatching {
+            val savedEtag = cachedEtagFile.takeIf { it.exists() }?.readText()?.trim().orEmpty()
+            val hasCache = cachedJsonFile.exists() && cachedJsonFile.length() > 0L
             val req = Request.Builder()
                 .url(LATEST_RELEASE_API_URL)
                 .header("Accept", "application/vnd.github+json")
                 .header("User-Agent", "FoldMedia/$currentVersion")
+                .apply {
+                    if (savedEtag.isNotBlank() && hasCache) {
+                        header("If-None-Match", savedEtag)
+                    }
+                }
                 .build()
             val body = updateHttpClient.newCall(req).execute().use { resp ->
+                when {
+                    resp.code == 304 && hasCache -> cachedJsonFile.readText()
+                    resp.isSuccessful -> {
+                        val text = resp.body.string()
+                        resp.header("ETag")?.takeIf { it.isNotBlank() }?.let { etag ->
+                            cachedEtagFile.writeText(etag)
+                        }
+                        cachedJsonFile.writeText(text)
+                        text
+                    }
+                    else -> throw IllegalStateException("GitHub API 检查失败 (HTTP ${resp.code})")
+                }
+            }
+            parseGitHubReleaseJson(body, supportedAbis)
+        }
+        if (primaryResult.isSuccess) {
+            val parsed = primaryResult.getOrNull() ?: return@withContext Result.success(null)
+            return@withContext Result.success(
+                if (isNewerVersion(parsed.versionName, currentVersion)) parsed else null
+            )
+        }
+        lastError = primaryResult.exceptionOrNull()
+
+        val mirrorResult = runCatching {
+            val mirrorReq = Request.Builder()
+                .url("https://gh-proxy.com/$LATEST_RELEASE_API_URL")
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "FoldMedia/$currentVersion")
+                .build()
+            val body = updateHttpClient.newCall(mirrorReq).execute().use { resp ->
                 if (!resp.isSuccessful) {
-                    throw IllegalStateException("GitHub 版本检查失败 (HTTP ${resp.code})")
+                    throw IllegalStateException("镜像 API 检查失败 (HTTP ${resp.code})")
                 }
                 resp.body.string()
             }
-            val parsed = parseGitHubReleaseJson(body, Build.SUPPORTED_ABIS.toList())
-                ?: return@runCatching null
-            if (isNewerVersion(parsed.versionName, currentVersion)) parsed else null
+            cachedJsonFile.writeText(body)
+            parseGitHubReleaseJson(body, supportedAbis)
         }
+        if (mirrorResult.isSuccess) {
+            val parsed = mirrorResult.getOrNull() ?: return@withContext Result.success(null)
+            return@withContext Result.success(
+                if (isNewerVersion(parsed.versionName, currentVersion)) parsed else null
+            )
+        }
+        lastError = mirrorResult.exceptionOrNull() ?: lastError
+
+        val redirectFallback = probeLatestViaRedirect(currentVersion, supportedAbis)
+        if (redirectFallback.isSuccess) {
+            val parsed = redirectFallback.getOrNull() ?: return@withContext Result.success(null)
+            return@withContext Result.success(
+                if (isNewerVersion(parsed.versionName, currentVersion)) parsed else null
+            )
+        }
+        lastError = redirectFallback.exceptionOrNull() ?: lastError
+
+        Result.failure(lastError ?: IllegalStateException("所有版本检查通道均不可用"))
+    }
+
+    private fun probeLatestViaRedirect(
+        currentVersion: String,
+        supportedAbis: List<String>
+    ): Result<AppReleaseInfo?> {
+        val urls = listOf(
+            LATEST_RELEASE_PAGE_URL,
+            "https://gh-proxy.com/$LATEST_RELEASE_PAGE_URL"
+        )
+        var lastError: Throwable? = null
+        for (url in urls) {
+            val attempt = runCatching {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", "FoldMedia/$currentVersion")
+                    .build()
+                noRedirectClient.newCall(req).execute().use { resp ->
+                    val location = resp.header("Location")
+                    parseReleaseFromRedirectLocation(location, supportedAbis)
+                        ?: throw IllegalStateException("未能从重定向解析版本标签 (HTTP ${resp.code})")
+                }
+            }
+            if (attempt.isSuccess) return attempt
+            lastError = attempt.exceptionOrNull()
+        }
+        return Result.failure(lastError ?: IllegalStateException("跳转探测版本失败"))
     }
 
     suspend fun downloadUpdateApk(
@@ -188,10 +283,46 @@ class AppUpdateManager(
 
     companion object {
         const val LATEST_RELEASE_API_URL = "https://api.github.com/repos/D1a0y1bb/FoldMedia/releases/latest"
+        const val LATEST_RELEASE_PAGE_URL = "https://github.com/D1a0y1bb/FoldMedia/releases/latest"
 
         private val json = Json {
             ignoreUnknownKeys = true
             isLenient = true
+        }
+
+        internal fun parseReleaseFromRedirectLocation(
+            locationHeader: String?,
+            supportedAbis: List<String>
+        ): AppReleaseInfo? {
+            val location = locationHeader?.trim().orEmpty()
+            if (location.isBlank()) return null
+            val match = Regex("""/releases/tag/([^/?#]+)""").find(location) ?: return null
+            val tagName = match.groupValues[1].trim()
+            if (tagName.isBlank()) return null
+            val versionName = tagName.removePrefix("v").removePrefix("V")
+            val abi = selectPreferredAbiLabel(supportedAbis)
+            val apkName = "FoldMedia-$tagName-$abi-release.apk"
+            val downloadUrl = "https://github.com/D1a0y1bb/FoldMedia/releases/download/$tagName/$apkName"
+            val htmlUrl = "https://github.com/D1a0y1bb/FoldMedia/releases/tag/$tagName"
+            return AppReleaseInfo(
+                tagName = tagName,
+                versionName = versionName,
+                title = "FoldMedia $tagName",
+                releaseNotes = "通过备用线路检测到新版本 $tagName，点击下方升级将自动匹配并拉取 $abi 安装包。",
+                htmlUrl = htmlUrl,
+                apkDownloadUrl = downloadUrl,
+                apkFileName = apkName,
+                apkSizeBytes = 0L,
+                publishedAt = ""
+            )
+        }
+
+        private fun selectPreferredAbiLabel(supportedAbis: List<String>): String {
+            return if (supportedAbis.any { it.equals("arm64-v8a", ignoreCase = true) }) {
+                "arm64-v8a"
+            } else {
+                "universal"
+            }
         }
 
         internal fun isNewerVersion(remote: String, current: String): Boolean {

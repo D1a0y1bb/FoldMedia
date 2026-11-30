@@ -5,6 +5,7 @@
 -keep class org.apache.commons.io.** { *; }
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
 -keep class com.foldmedia.app.model.** { *; }
+-keep class com.foldmedia.app.storage.** { *; }
 -keep class top.yukonga.miuix.** { *; }
 
 -dontwarn com.yausername.**

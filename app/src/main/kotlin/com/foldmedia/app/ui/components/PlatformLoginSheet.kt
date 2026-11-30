@@ -83,6 +83,8 @@ fun PlatformType.nativeAppPackage(): String? = when (this) {
     PlatformType.X_TWITTER -> "com.twitter.android"
     PlatformType.YOUTUBE -> "com.google.android.youtube"
     PlatformType.WECHAT -> "com.tencent.mm"
+    PlatformType.BILIBILI -> "tv.danmaku.bili"
+    PlatformType.WEIBO -> "com.sina.weibo"
     PlatformType.UNKNOWN -> null
 }
 
@@ -123,7 +125,9 @@ fun PlatformLoginDialog(
     val context = LocalContext.current
     val cookieVault = remember(context) { CookieVault(context) }
     val hasNativeApp = remember(platform) { isNativeAppInstalled(context, platform) }
-    val supportsQrDesktop = platform == PlatformType.DOUYIN || platform == PlatformType.XIAOHONGSHU
+    val supportsQrDesktop = platform == PlatformType.DOUYIN ||
+        platform == PlatformType.XIAOHONGSHU ||
+        platform == PlatformType.BILIBILI
     var useDesktopQr by remember(platform) { mutableStateOf(supportsQrDesktop) }
     var isSessionReady by remember(platform) { mutableStateOf(cookieVault.hasCookie(platform)) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }

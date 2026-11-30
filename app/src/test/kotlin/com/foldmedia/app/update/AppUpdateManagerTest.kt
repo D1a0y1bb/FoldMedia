@@ -104,4 +104,29 @@ class AppUpdateManagerTest {
             mixedSegments
         )
     }
+
+    @Test
+    fun parsesReleaseFallbackFromGitHubRedirectLocation() {
+        val armRelease = AppUpdateManager.parseReleaseFromRedirectLocation(
+            "https://github.com/D1a0y1bb/FoldMedia/releases/tag/v1.1.0",
+            listOf("arm64-v8a", "armeabi-v7a")
+        )
+        assertNotNull(armRelease)
+        assertEquals("v1.1.0", armRelease!!.tagName)
+        assertEquals("1.1.0", armRelease.versionName)
+        assertEquals("FoldMedia-v1.1.0-arm64-v8a-release.apk", armRelease.apkFileName)
+        assertEquals(
+            "https://github.com/D1a0y1bb/FoldMedia/releases/download/v1.1.0/FoldMedia-v1.1.0-arm64-v8a-release.apk",
+            armRelease.apkDownloadUrl
+        )
+
+        val universalFallback = AppUpdateManager.parseReleaseFromRedirectLocation(
+            "https://github.com/D1a0y1bb/FoldMedia/releases/tag/v1.1.0",
+            listOf("armeabi-v7a")
+        )
+        assertNotNull(universalFallback)
+        assertEquals("FoldMedia-v1.1.0-universal-release.apk", universalFallback!!.apkFileName)
+
+        assertNull(AppUpdateManager.parseReleaseFromRedirectLocation("https://github.com/D1a0y1bb/FoldMedia", listOf("arm64-v8a")))
+    }
 }

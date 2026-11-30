@@ -17,9 +17,12 @@ import com.yausername.youtubedl_android.YoutubeDL.UpdateChannel
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -444,6 +447,7 @@ class YtDlpEngine(private val appContext: Context) {
         inputFile: File,
         outputDir: File,
         mode: VideoSubtitleRemoveMode,
+        bandRatio: Float = 0.14f,
         onProgress: (Float, String) -> Unit
     ): File = withContext(Dispatchers.IO) {
         if (mode == VideoSubtitleRemoveMode.OFF) return@withContext inputFile
@@ -459,10 +463,11 @@ class YtDlpEngine(private val appContext: Context) {
         val sslCert = File(packagesDir, "python/usr/etc/tls/cert.pem").absolutePath
 
         val (vw, vh) = probeEffectiveVideoSize(inputFile)
-        val filter = buildSubtitleRemovalFilter(vw, vh, mode)
+        val filter = buildSubtitleRemovalFilter(vw, vh, mode, bandRatio)
         val outFile = File(outputDir, "nosub_${System.currentTimeMillis()}.mp4")
 
-        fun runFfmpegCmd(reencodeAudio: Boolean): Pair<Int, String> {
+        suspend fun runFfmpegCmd(reencodeAudio: Boolean): Pair<Int, String> {
+            currentCoroutineContext().ensureActive()
             if (outFile.exists()) outFile.delete()
             val cmd = buildList {
                 add(ffmpegBin.absolutePath)
@@ -511,9 +516,16 @@ class YtDlpEngine(private val appContext: Context) {
                 put("SSL_CERT_FILE", sslCert)
             }
             val process = pb.start()
-            val stderr = process.inputStream.bufferedReader().readText()
-            val code = process.waitFor()
-            return code to stderr
+            return try {
+                runInterruptible {
+                    val stderr = process.inputStream.bufferedReader().readText()
+                    val code = process.waitFor()
+                    code to stderr
+                }
+            } catch (ce: CancellationException) {
+                process.destroyForcibly()
+                throw ce
+            }
         }
 
         onProgress(0.88f, "FFmpeg ${mode.label} 处理中...")
@@ -624,17 +636,20 @@ class YtDlpEngine(private val appContext: Context) {
         internal fun buildSubtitleRemovalFilter(
             width: Int,
             height: Int,
-            mode: VideoSubtitleRemoveMode
+            mode: VideoSubtitleRemoveMode,
+            bandRatio: Float = 0.14f
         ): String? = when (mode) {
             VideoSubtitleRemoveMode.OFF, VideoSubtitleRemoveMode.SOFT_STRIP -> null
             VideoSubtitleRemoveMode.DELOGO_BOTTOM -> {
                 if (width < 64 || height < 64) {
                     null
                 } else {
+                    val safeRatio = bandRatio.coerceIn(0.06f, 0.35f)
+                    val targetH = (height * safeRatio).toInt().coerceIn(16, (height - 8).coerceAtLeast(16))
                     val x = (width * 0.08).toInt().coerceIn(2, (width - 20).coerceAtLeast(2))
-                    val y = (height * 0.84).toInt().coerceIn(2, (height - 20).coerceAtLeast(2))
+                    val y = (height - targetH - 2).coerceIn(2, (height - 20).coerceAtLeast(2))
                     val w = (width - 2 * x).coerceIn(16, (width - x - 2).coerceAtLeast(16))
-                    val h = (height - y - 4).coerceIn(16, (height - y - 2).coerceAtLeast(16))
+                    val h = (height - y - 2).coerceIn(16, (height - y - 2).coerceAtLeast(16))
                     "delogo=x=$x:y=$y:w=$w:h=$h"
                 }
             }
@@ -642,7 +657,8 @@ class YtDlpEngine(private val appContext: Context) {
                 if (height < 64) {
                     null
                 } else {
-                    val cropH = (((height * 0.86).toInt() / 2) * 2).coerceIn(32, height)
+                    val keepFraction = (1f - bandRatio.coerceIn(0.06f, 0.35f)).coerceIn(0.60f, 0.94f)
+                    val cropH = (((height * keepFraction).toInt() / 2) * 2).coerceIn(32, height)
                     "crop=iw:$cropH:0:0"
                 }
             }

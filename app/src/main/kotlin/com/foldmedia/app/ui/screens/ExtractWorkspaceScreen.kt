@@ -64,16 +64,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
 import com.foldmedia.app.model.ExtractedPost
 import com.foldmedia.app.model.LivePhotoSaveMode
 import com.foldmedia.app.model.MediaItem
 import com.foldmedia.app.model.MediaKind
 import com.foldmedia.app.model.PlatformType
+import com.foldmedia.app.model.SubtitleBandPreset
 import com.foldmedia.app.model.VideoSubtitleRemoveMode
 import com.foldmedia.app.ui.MainUiState
+import com.foldmedia.app.ui.components.FallbackAsyncImage
 import com.foldmedia.app.ui.components.KindBadgePill
 import com.foldmedia.app.ui.components.MediaStageBox
+import com.foldmedia.app.ui.components.buildMediaImageCandidates
 import com.foldmedia.app.ui.fold.FoldPosture
 import com.foldmedia.app.ui.fold.FoldableUiMetrics
 import com.foldmedia.app.ui.theme.FoldColors
@@ -102,6 +104,7 @@ fun ExtractWorkspaceScreen(
     onExtract: () -> Unit,
     onCancelExtract: () -> Unit,
     onSelectHistoryPost: (ExtractedPost) -> Unit,
+    onClearHistory: () -> Unit,
     onToggleItem: (String) -> Unit,
     onSelectAll: () -> Unit,
     onSelectOnlyLive: () -> Unit,
@@ -110,6 +113,7 @@ fun ExtractWorkspaceScreen(
     onSelectQuality: (String, String) -> Unit,
     onChangeLiveMode: (LivePhotoSaveMode) -> Unit,
     onChangeSubtitleRemoveMode: (VideoSubtitleRemoveMode) -> Unit,
+    onChangeSubtitleBandPreset: (SubtitleBandPreset) -> Unit,
     onOpenPreview: (MediaItem) -> Unit,
     onDownloadSelected: () -> Unit,
     modifier: Modifier = Modifier
@@ -140,6 +144,7 @@ fun ExtractWorkspaceScreen(
             onExtract = onExtract,
             onCancelExtract = onCancelExtract,
             onSelectHistoryPost = onSelectHistoryPost,
+            onClearHistory = onClearHistory,
             onToggleItem = onToggleItem,
             onSelectAll = onSelectAll,
             onSelectOnlyLive = onSelectOnlyLive,
@@ -148,6 +153,7 @@ fun ExtractWorkspaceScreen(
             onSelectQuality = onSelectQuality,
             onChangeLiveMode = onChangeLiveMode,
             onChangeSubtitleRemoveMode = onChangeSubtitleRemoveMode,
+            onChangeSubtitleBandPreset = onChangeSubtitleBandPreset,
             onOpenPreview = onOpenPreview,
             onDownloadSelected = onDownloadSelected,
             modifier = modifier
@@ -162,6 +168,8 @@ fun ExtractWorkspaceScreen(
             onDismissClipboardBanner = onDismissClipboardBanner,
             onExtract = onExtract,
             onCancelExtract = onCancelExtract,
+            onSelectHistoryPost = onSelectHistoryPost,
+            onClearHistory = onClearHistory,
             onToggleItem = onToggleItem,
             onSelectAll = onSelectAll,
             onSelectOnlyLive = onSelectOnlyLive,
@@ -170,6 +178,7 @@ fun ExtractWorkspaceScreen(
             onSelectQuality = onSelectQuality,
             onChangeLiveMode = onChangeLiveMode,
             onChangeSubtitleRemoveMode = onChangeSubtitleRemoveMode,
+            onChangeSubtitleBandPreset = onChangeSubtitleBandPreset,
             onOpenPreview = onOpenPreview,
             onDownloadSelected = onDownloadSelected,
             modifier = modifier
@@ -187,6 +196,8 @@ private fun CoverCompactLayout(
     onDismissClipboardBanner: () -> Unit,
     onExtract: () -> Unit,
     onCancelExtract: () -> Unit,
+    onSelectHistoryPost: (ExtractedPost) -> Unit,
+    onClearHistory: () -> Unit,
     onToggleItem: (String) -> Unit,
     onSelectAll: () -> Unit,
     onSelectOnlyLive: () -> Unit,
@@ -195,6 +206,7 @@ private fun CoverCompactLayout(
     onSelectQuality: (String, String) -> Unit,
     onChangeLiveMode: (LivePhotoSaveMode) -> Unit,
     onChangeSubtitleRemoveMode: (VideoSubtitleRemoveMode) -> Unit,
+    onChangeSubtitleBandPreset: (SubtitleBandPreset) -> Unit,
     onOpenPreview: (MediaItem) -> Unit,
     onDownloadSelected: () -> Unit,
     modifier: Modifier = Modifier
@@ -233,8 +245,10 @@ private fun CoverCompactLayout(
                     post = post,
                     livePhotoSaveMode = uiState.livePhotoSaveMode,
                     videoSubtitleRemoveMode = uiState.videoSubtitleRemoveMode,
+                    subtitleBandPreset = uiState.subtitleBandPreset,
                     onChangeLiveMode = onChangeLiveMode,
                     onChangeSubtitleRemoveMode = onChangeSubtitleRemoveMode,
+                    onChangeSubtitleBandPreset = onChangeSubtitleBandPreset,
                     onSelectAll = onSelectAll,
                     onSelectOnlyLive = onSelectOnlyLive,
                     onSelectOnlyImages = onSelectOnlyImages,
@@ -254,6 +268,8 @@ private fun CoverCompactLayout(
                         MediaGridTile(
                             item = item,
                             isSingleFullCard = post.items.size == 1,
+                            subtitleRemoveMode = uiState.videoSubtitleRemoveMode,
+                            subtitleBandPreset = uiState.subtitleBandPreset,
                             onToggle = { onToggleItem(item.id) },
                             onPreview = { onOpenPreview(item) },
                             modifier = Modifier.weight(1f)
@@ -264,7 +280,29 @@ private fun CoverCompactLayout(
                     }
                 }
             }
+            if (uiState.historyPosts.isNotEmpty()) {
+                item {
+                    RecentHistoryCard(
+                        historyPosts = uiState.historyPosts,
+                        currentPost = post,
+                        onSelectHistoryPost = onSelectHistoryPost,
+                        onClearHistory = onClearHistory,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
         } else {
+            if (uiState.historyPosts.isNotEmpty()) {
+                item {
+                    RecentHistoryCard(
+                        historyPosts = uiState.historyPosts,
+                        currentPost = null,
+                        onSelectHistoryPost = onSelectHistoryPost,
+                        onClearHistory = onClearHistory,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
             item {
                 SupportedPlatformsGuideCard()
             }
@@ -283,6 +321,7 @@ private fun DualPaneInnerLayout(
     onExtract: () -> Unit,
     onCancelExtract: () -> Unit,
     onSelectHistoryPost: (ExtractedPost) -> Unit,
+    onClearHistory: () -> Unit,
     onToggleItem: (String) -> Unit,
     onSelectAll: () -> Unit,
     onSelectOnlyLive: () -> Unit,
@@ -291,6 +330,7 @@ private fun DualPaneInnerLayout(
     onSelectQuality: (String, String) -> Unit,
     onChangeLiveMode: (LivePhotoSaveMode) -> Unit,
     onChangeSubtitleRemoveMode: (VideoSubtitleRemoveMode) -> Unit,
+    onChangeSubtitleBandPreset: (SubtitleBandPreset) -> Unit,
     onOpenPreview: (MediaItem) -> Unit,
     onDownloadSelected: () -> Unit,
     modifier: Modifier = Modifier
@@ -334,6 +374,7 @@ private fun DualPaneInnerLayout(
                             historyPosts = uiState.historyPosts,
                             currentPost = null,
                             onSelectHistoryPost = onSelectHistoryPost,
+                            onClearHistory = onClearHistory,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(1f)
@@ -399,6 +440,7 @@ private fun DualPaneInnerLayout(
                         historyPosts = uiState.historyPosts,
                         currentPost = post,
                         onSelectHistoryPost = onSelectHistoryPost,
+                        onClearHistory = onClearHistory,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -430,8 +472,10 @@ private fun DualPaneInnerLayout(
                         post = post,
                         livePhotoSaveMode = uiState.livePhotoSaveMode,
                         videoSubtitleRemoveMode = uiState.videoSubtitleRemoveMode,
+                        subtitleBandPreset = uiState.subtitleBandPreset,
                         onChangeLiveMode = onChangeLiveMode,
                         onChangeSubtitleRemoveMode = onChangeSubtitleRemoveMode,
+                        onChangeSubtitleBandPreset = onChangeSubtitleBandPreset,
                         onSelectAll = onSelectAll,
                         onSelectOnlyLive = onSelectOnlyLive,
                         onSelectOnlyImages = onSelectOnlyImages,
@@ -446,6 +490,8 @@ private fun DualPaneInnerLayout(
                         MediaGridTile(
                             item = singleItem,
                             isSingleFullCard = true,
+                            subtitleRemoveMode = uiState.videoSubtitleRemoveMode,
+                            subtitleBandPreset = uiState.subtitleBandPreset,
                             onToggle = { onToggleItem(singleItem.id) },
                             onPreview = { onOpenPreview(singleItem) }
                         )
@@ -455,6 +501,8 @@ private fun DualPaneInnerLayout(
                         MediaGridTile(
                             item = item,
                             isSingleFullCard = false,
+                            subtitleRemoveMode = uiState.videoSubtitleRemoveMode,
+                            subtitleBandPreset = uiState.subtitleBandPreset,
                             onToggle = { onToggleItem(item.id) },
                             onPreview = { onOpenPreview(item) }
                         )
@@ -500,6 +548,8 @@ private fun TabletopExtractLayout(
                     item = focusedItem,
                     playMotion = playMotion,
                     onTogglePlayMotion = { playMotion = !playMotion },
+                    subtitleRemoveMode = uiState.videoSubtitleRemoveMode,
+                    subtitleBandPreset = uiState.subtitleBandPreset,
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
@@ -555,6 +605,8 @@ private fun TabletopExtractLayout(
                     items(post.items, key = { it.id }) { item ->
                         MediaGridTile(
                             item = item,
+                            subtitleRemoveMode = uiState.videoSubtitleRemoveMode,
+                            subtitleBandPreset = uiState.subtitleBandPreset,
                             onToggle = { onToggleItem(item.id) },
                             onPreview = { onOpenPreview(item) },
                             modifier = Modifier
@@ -651,7 +703,7 @@ private fun LinkInputCard(
                         Box {
                             if (uiState.urlInput.isEmpty()) {
                                 Text(
-                                    text = "粘贴抖音 / 小红书 / 微信公众号贴图 / X / YouTube 链接",
+                                    text = "粘贴抖音 / 小红书 / B站 / 微博 / 公众号 / X / YouTube（支持多条批量）",
                                     fontSize = 14.sp,
                                     lineHeight = 20.sp,
                                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary
@@ -757,8 +809,10 @@ private fun PostSummaryAndToolbarCard(
     post: ExtractedPost,
     livePhotoSaveMode: LivePhotoSaveMode,
     videoSubtitleRemoveMode: VideoSubtitleRemoveMode,
+    subtitleBandPreset: SubtitleBandPreset,
     onChangeLiveMode: (LivePhotoSaveMode) -> Unit,
     onChangeSubtitleRemoveMode: (VideoSubtitleRemoveMode) -> Unit,
+    onChangeSubtitleBandPreset: (SubtitleBandPreset) -> Unit,
     onSelectAll: () -> Unit,
     onSelectOnlyLive: () -> Unit,
     onSelectOnlyImages: () -> Unit,
@@ -874,11 +928,27 @@ private fun PostSummaryAndToolbarCard(
             if (post.videoCount > 0) {
                 val subEntries = VideoSubtitleRemoveMode.entries
                 val nextSubMode = subEntries[(subEntries.indexOf(videoSubtitleRemoveMode) + 1) % subEntries.size]
-                SelectableChip(
-                    label = "去字幕: ${videoSubtitleRemoveMode.label} (点此切换)",
-                    selected = videoSubtitleRemoveMode != VideoSubtitleRemoveMode.OFF,
-                    onClick = { onChangeSubtitleRemoveMode(nextSubMode) }
-                )
+                val supportsBandPreset = videoSubtitleRemoveMode == VideoSubtitleRemoveMode.DELOGO_BOTTOM ||
+                    videoSubtitleRemoveMode == VideoSubtitleRemoveMode.CROP_BOTTOM
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SelectableChip(
+                        label = "去字幕: ${videoSubtitleRemoveMode.label} (点此切换)",
+                        selected = videoSubtitleRemoveMode != VideoSubtitleRemoveMode.OFF,
+                        onClick = { onChangeSubtitleRemoveMode(nextSubMode) }
+                    )
+                    if (supportsBandPreset) {
+                        val bandEntries = SubtitleBandPreset.entries
+                        val nextBand = bandEntries[(bandEntries.indexOf(subtitleBandPreset) + 1) % bandEntries.size]
+                        SelectableChip(
+                            label = "字幕高度: ${subtitleBandPreset.label}",
+                            selected = true,
+                            onClick = { onChangeSubtitleBandPreset(nextBand) }
+                        )
+                    }
+                }
             }
 
             if (post.items.size > 1) {
@@ -965,6 +1035,8 @@ private fun PostSummaryAndToolbarCard(
 private fun MediaGridTile(
     item: MediaItem,
     isSingleFullCard: Boolean = false,
+    subtitleRemoveMode: VideoSubtitleRemoveMode = VideoSubtitleRemoveMode.OFF,
+    subtitleBandPreset: SubtitleBandPreset = SubtitleBandPreset.STANDARD,
     onToggle: () -> Unit,
     onPreview: () -> Unit,
     modifier: Modifier = Modifier
@@ -992,9 +1064,12 @@ private fun MediaGridTile(
             )
             .clickable(onClick = onPreview)
     ) {
-        if (!item.imageUrl.isNullOrBlank()) {
-            AsyncImage(
-                model = item.imageUrl,
+        val imageCandidates = remember(item.id, item.imageUrl, item.backupImageUrls) {
+            buildMediaImageCandidates(item)
+        }
+        if (imageCandidates.isNotEmpty()) {
+            FallbackAsyncImage(
+                urls = imageCandidates,
                 contentDescription = item.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -1011,6 +1086,25 @@ private fun MediaGridTile(
                     tint = MiuixTheme.colorScheme.onSurfaceVariantSummary
                 )
             }
+        }
+
+        val showSubtitleOverlay = item.kind == MediaKind.VIDEO && (
+            subtitleRemoveMode == VideoSubtitleRemoveMode.DELOGO_BOTTOM ||
+                subtitleRemoveMode == VideoSubtitleRemoveMode.CROP_BOTTOM
+            )
+        if (showSubtitleOverlay) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth(if (subtitleRemoveMode == VideoSubtitleRemoveMode.DELOGO_BOTTOM) 0.84f else 1f)
+                    .fillMaxHeight(subtitleBandPreset.ratio)
+                    .background(FoldColors.DangerRed.copy(alpha = 0.24f))
+                    .border(
+                        width = 1.dp,
+                        color = FoldColors.DangerRed.copy(alpha = 0.72f),
+                        shape = RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp)
+                    )
+            )
         }
 
         if (item.kind == MediaKind.VIDEO && isSingleFullCard) {
@@ -1131,6 +1225,7 @@ private fun RecentHistoryCard(
     historyPosts: List<ExtractedPost>,
     currentPost: ExtractedPost?,
     onSelectHistoryPost: (ExtractedPost) -> Unit,
+    onClearHistory: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Card(modifier = modifier) {
@@ -1145,22 +1240,36 @@ private fun RecentHistoryCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "最近提取",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp
+                    )
+                    Text(
+                        text = "${historyPosts.size} 条",
+                        fontSize = 12.sp,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                    )
+                }
                 Text(
-                    text = "最近提取",
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 15.sp
-                )
-                Text(
-                    text = "${historyPosts.size} 条",
+                    text = "清空记录",
                     fontSize = 12.sp,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                    color = FoldColors.HyperBlue,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(onClick = onClearHistory)
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
                 )
             }
             historyPosts.forEach { historyPost ->
                 val isCurrent = currentPost != null &&
                     historyPost.id == currentPost.id &&
                     historyPost.platform == currentPost.platform
-                val coverThumb = historyPost.items.firstOrNull()?.imageUrl
+                val coverCandidates = historyPost.items.firstOrNull()?.let(::buildMediaImageCandidates).orEmpty()
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1181,9 +1290,9 @@ private fun RecentHistoryCard(
                             .background(MiuixTheme.colorScheme.secondaryContainer),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (!coverThumb.isNullOrBlank()) {
-                            AsyncImage(
-                                model = coverThumb,
+                        if (coverCandidates.isNotEmpty()) {
+                            FallbackAsyncImage(
+                                urls = coverCandidates,
                                 contentDescription = historyPost.title,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
@@ -1328,11 +1437,13 @@ private data class GuideTileSpec(
 private fun SupportedPlatformsGuideCard(modifier: Modifier = Modifier) {
     val guideTiles = listOf(
         GuideTileSpec(PlatformType.DOUYIN, PlatformType.DOUYIN.shortBadge, PlatformType.DOUYIN.accentColor, "无水印视频 · 实况图", "清洗口令并识别内嵌实况视频流"),
-        GuideTileSpec(PlatformType.XIAOHONGSHU, PlatformType.XIAOHONGSHU.shortBadge, PlatformType.XIAOHONGSHU.accentColor, "无水印原图 · 小米实况", "本地提取原图合成 MVIMG 照片"),
+        GuideTileSpec(PlatformType.XIAOHONGSHU, PlatformType.XIAOHONGSHU.shortBadge, PlatformType.XIAOHONGSHU.accentColor, "无水印原图 · 小米实况", "多CDN兜底并合成 MVIMG 实况"),
+        GuideTileSpec(PlatformType.BILIBILI, PlatformType.BILIBILI.shortBadge, PlatformType.BILIBILI.accentColor, "4K / 1080P · 音频", "支持 BV/b23，内置 FFmpeg 混流"),
+        GuideTileSpec(PlatformType.WEIBO, PlatformType.WEIBO.shortBadge, PlatformType.WEIBO.accentColor, "微博原图 · 实况 · 视频", "无水印九图、实况图与 MP4 直出"),
         GuideTileSpec(PlatformType.X_TWITTER, PlatformType.X_TWITTER.shortBadge, PlatformType.X_TWITTER.accentColor, "原图 · HLS 混流 MP4", "Fx/Vx 镜像直连，自动合并音视频"),
         GuideTileSpec(PlatformType.YOUTUBE, PlatformType.YOUTUBE.shortBadge, PlatformType.YOUTUBE.accentColor, "4K / 1080P · 纯音频", "内置 yt-dlp + FFmpeg 本地导出"),
         GuideTileSpec(PlatformType.WECHAT, PlatformType.WECHAT.shortBadge, PlatformType.WECHAT.accentColor, "公众号原图 · 表情贴图", "自动提取高清配图与动态贴图 GIF"),
-        GuideTileSpec(null, "本地", FoldColors.HyperBlue, "全本地隐私 · 直存相册", "Cookie 仅存本机，原图视频直存相册")
+        GuideTileSpec(null, "本地", FoldColors.HyperBlue, "批量解析 · 直存相册", "支持多链接队列解析，Cookie 仅存本机")
     )
 
     Card(modifier = modifier) {

@@ -60,6 +60,8 @@ class MediaExtractorRepository(
             PlatformType.XIAOHONGSHU -> extractXiaohongshu(rawInput, resolvedUrl, onStageUpdate)
             PlatformType.DOUYIN -> extractDouyin(rawInput, resolvedUrl, onStageUpdate)
             PlatformType.WECHAT -> extractWeChat(rawInput, resolvedUrl, onStageUpdate)
+            PlatformType.BILIBILI -> extractBilibili(rawInput, resolvedUrl, onStageUpdate)
+            PlatformType.WEIBO -> extractWeibo(rawInput, resolvedUrl, onStageUpdate)
             PlatformType.YOUTUBE -> {
                 onStageUpdate("yt-dlp 本地解析油管流中...")
                 extractWithYtDlp(rawInput, resolvedUrl, PlatformType.YOUTUBE)
@@ -506,6 +508,90 @@ class MediaExtractorRepository(
         }
     }
 
+    private suspend fun extractBilibili(
+        rawInput: String,
+        resolvedUrl: String,
+        onStageUpdate: (String) -> Unit
+    ): ExtractedPost {
+        onStageUpdate("正在解析哔哩哔哩视频信息...")
+        val normalizedUrl = LinkSanitizer.normalizeHttps(resolvedUrl)
+        val bvid = LinkSanitizer.extractBilibiliBvid(normalizedUrl)
+        val avid = if (bvid == null) LinkSanitizer.extractBilibiliAvid(normalizedUrl) else null
+        val apiQuery = when {
+            !bvid.isNullOrBlank() -> "bvid=$bvid"
+            !avid.isNullOrBlank() -> "aid=$avid"
+            else -> null
+        }
+        val cookie = cookieVault.getAuthenticatedCookieHeader(PlatformType.BILIBILI, normalizedUrl)
+
+        if (!apiQuery.isNullOrBlank()) {
+            val viewRes = runCatching {
+                val jsonText = fetchText(
+                    url = "https://api.bilibili.com/x/web-interface/view?$apiQuery",
+                    userAgent = DESKTOP_CHROME_UA,
+                    cookieHeader = cookie,
+                    referer = "https://www.bilibili.com/",
+                    useFastClient = true
+                )
+                PlatformJsonParsers.parseBilibiliViewJson(jsonText, rawInput, normalizedUrl)
+            }
+            if (viewRes.isSuccess) return viewRes.getOrThrow()
+        }
+
+        onStageUpdate("yt-dlp 本地解析 B 站视频流中...")
+        return extractWithYtDlp(rawInput, normalizedUrl, PlatformType.BILIBILI)
+    }
+
+    private suspend fun extractWeibo(
+        rawInput: String,
+        resolvedUrl: String,
+        onStageUpdate: (String) -> Unit
+    ): ExtractedPost {
+        onStageUpdate("正在解析微博图文与视频...")
+        val normalizedUrl = LinkSanitizer.normalizeHttps(resolvedUrl)
+        val statusId = LinkSanitizer.extractWeiboStatusId(normalizedUrl)
+        val cookie = cookieVault.getAuthenticatedCookieHeader(PlatformType.WEIBO, normalizedUrl)
+        var lastError: Throwable? = null
+
+        if (!statusId.isNullOrBlank()) {
+            val mobileRes = runCatching {
+                val jsonText = fetchText(
+                    url = "https://m.weibo.cn/statuses/show?id=$statusId",
+                    userAgent = MOBILE_SAFARI_UA,
+                    cookieHeader = cookie,
+                    referer = "https://m.weibo.cn/detail/$statusId",
+                    useFastClient = true
+                )
+                PlatformJsonParsers.parseWeiboStatusJson(jsonText, rawInput, normalizedUrl)
+            }
+            if (mobileRes.isSuccess) return mobileRes.getOrThrow()
+            lastError = mobileRes.exceptionOrNull()
+
+            val ajaxRes = runCatching {
+                val jsonText = fetchText(
+                    url = "https://weibo.com/ajax/statuses/show?id=$statusId",
+                    userAgent = DESKTOP_CHROME_UA,
+                    cookieHeader = cookie,
+                    referer = "https://weibo.com/",
+                    useFastClient = true
+                )
+                PlatformJsonParsers.parseWeiboStatusJson(jsonText, rawInput, normalizedUrl)
+            }
+            if (ajaxRes.isSuccess) return ajaxRes.getOrThrow()
+            lastError = ajaxRes.exceptionOrNull()
+        }
+
+        onStageUpdate("本地 yt-dlp 兜底解析微博中...")
+        return runCatching {
+            extractWithYtDlp(rawInput, normalizedUrl, PlatformType.WEIBO)
+        }.getOrElse { ytErr ->
+            throw IllegalStateException(
+                "微博解析失败：${lastError?.message ?: ytErr.message ?: "请检查微博分享链接是否公开有效"}",
+                lastError ?: ytErr
+            )
+        }
+    }
+
     private suspend fun extractWithYtDlp(
         rawInput: String,
         resolvedUrl: String,
@@ -562,6 +648,8 @@ class MediaExtractorRepository(
                     PlatformType.XIAOHONGSHU -> header("Referer", "https://www.xiaohongshu.com/")
                     PlatformType.X_TWITTER -> header("Referer", "https://x.com/")
                     PlatformType.WECHAT -> header("Referer", "https://mp.weixin.qq.com/")
+                    PlatformType.BILIBILI -> header("Referer", "https://www.bilibili.com/")
+                    PlatformType.WEIBO -> header("Referer", "https://m.weibo.cn/")
                     else -> Unit
                 }
             }

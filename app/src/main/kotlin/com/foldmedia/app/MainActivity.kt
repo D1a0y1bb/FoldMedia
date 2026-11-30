@@ -107,6 +107,7 @@ class MainActivity : ComponentActivity() {
                             onExtract = viewModel::extractCurrentUrl,
                             onCancelExtract = viewModel::cancelExtraction,
                             onSelectHistoryPost = viewModel::selectHistoryPost,
+                            onClearHistory = viewModel::clearHistory,
                             onToggleItem = viewModel::toggleItemSelection,
                             onSelectAll = viewModel::selectAllItems,
                             onSelectOnlyLive = viewModel::selectOnlyLivePhotos,
@@ -115,6 +116,7 @@ class MainActivity : ComponentActivity() {
                             onSelectQuality = viewModel::selectQualityOption,
                             onChangeLiveMode = viewModel::setLivePhotoSaveMode,
                             onChangeSubtitleRemoveMode = viewModel::setVideoSubtitleRemoveMode,
+                            onChangeSubtitleBandPreset = viewModel::setSubtitleBandPreset,
                             onOpenPreview = viewModel::openPreview,
                             onDownloadSelected = viewModel::downloadSelectedItems,
                             modifier = contentModifier
@@ -124,6 +126,8 @@ class MainActivity : ComponentActivity() {
                             uiState = uiState,
                             foldMetrics = foldMetrics,
                             onClearFinished = viewModel::clearCompletedTasks,
+                            onRetryTask = viewModel::retryDownloadTask,
+                            onCancelTask = viewModel::cancelDownloadTask,
                             modifier = contentModifier
                         )
 
@@ -137,6 +141,8 @@ class MainActivity : ComponentActivity() {
                             onSaveManualCookie = viewModel::saveManualCookie,
                             onChangeLivePhotoMode = viewModel::setLivePhotoSaveMode,
                             onChangeSubtitleRemoveMode = viewModel::setVideoSubtitleRemoveMode,
+                            onChangeSubtitleBandPreset = viewModel::setSubtitleBandPreset,
+                            onToggleConvertHeicToJpeg = viewModel::setConvertHeicToJpeg,
                             onChangeFoldOverride = viewModel::setFoldPreviewOverride,
                             onCheckAppUpdate = { viewModel.checkForAppUpdate(manual = true) },
                             onOpenUpdateDialog = viewModel::openAvailableUpdateDialog,
@@ -148,10 +154,14 @@ class MainActivity : ComponentActivity() {
                 // Only show modal dialog when user explicitly taps an item in non-Tabletop layouts
                 val previewItem = uiState.previewItem
                 if (uiState.showPreviewDialog && previewItem != null && !foldMetrics.isTabletop && uiState.currentTab == AppTab.EXTRACT) {
+                    val previewList = uiState.currentPost?.items.orEmpty().ifEmpty { listOf(previewItem) }
                     MediaPreviewDialog(
-                        item = previewItem,
-                        onToggleSelect = { viewModel.toggleItemSelection(previewItem.id) },
-                        onSelectQuality = { qId -> viewModel.selectQualityOption(previewItem.id, qId) },
+                        items = previewList,
+                        initialItemId = previewItem.id,
+                        subtitleRemoveMode = uiState.videoSubtitleRemoveMode,
+                        subtitleBandPreset = uiState.subtitleBandPreset,
+                        onToggleSelect = { id -> viewModel.toggleItemSelection(id) },
+                        onSelectQuality = { itemId, qId -> viewModel.selectQualityOption(itemId, qId) },
                         onDismiss = viewModel::closePreview
                     )
                 }

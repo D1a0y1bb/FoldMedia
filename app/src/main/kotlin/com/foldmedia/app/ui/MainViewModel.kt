@@ -16,14 +16,18 @@ import com.foldmedia.app.model.LivePhotoSaveMode
 import com.foldmedia.app.model.MediaItem
 import com.foldmedia.app.model.MediaKind
 import com.foldmedia.app.model.PlatformType
+import com.foldmedia.app.model.SubtitleBandPreset
 import com.foldmedia.app.model.VideoSubtitleRemoveMode
 import com.foldmedia.app.parser.LinkSanitizer
+import com.foldmedia.app.storage.LocalHistoryStore
 import com.foldmedia.app.ui.fold.FoldPreviewOverride
 import com.foldmedia.app.update.AppReleaseInfo
 import com.foldmedia.app.update.InstallLaunchResult
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -43,6 +47,8 @@ data class MainUiState(
     val tasks: List<DownloadTask> = emptyList(),
     val livePhotoSaveMode: LivePhotoSaveMode = LivePhotoSaveMode.XIAOMI_MOTION_PHOTO,
     val videoSubtitleRemoveMode: VideoSubtitleRemoveMode = VideoSubtitleRemoveMode.OFF,
+    val subtitleBandPreset: SubtitleBandPreset = SubtitleBandPreset.STANDARD,
+    val convertHeicToJpeg: Boolean = false,
     val foldPreviewOverride: FoldPreviewOverride = FoldPreviewOverride.AUTO,
     val previewItem: MediaItem? = null,
     val showPreviewDialog: Boolean = false,
@@ -75,6 +81,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as FoldMediaApp
     private val repository = app.extractorRepository
     private val cookieVault = app.cookieVault
+    private val historyStore = app.historyStore
     private val ytDlpEngine = app.ytDlpEngine
     private val appUpdateManager = app.appUpdateManager
     private val coordinator = DownloadManagerCoordinator(
@@ -89,10 +96,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = app.getSharedPreferences("foldmedia_prefs", Context.MODE_PRIVATE)
     private val _uiState = MutableStateFlow(
         MainUiState(
+            livePhotoSaveMode = runCatching {
+                prefs.getString("live_photo_save_mode", LivePhotoSaveMode.XIAOMI_MOTION_PHOTO.name)
+                    ?.let(LivePhotoSaveMode::valueOf)
+            }.getOrNull() ?: LivePhotoSaveMode.XIAOMI_MOTION_PHOTO,
             videoSubtitleRemoveMode = runCatching {
                 prefs.getString("subtitle_remove_mode", VideoSubtitleRemoveMode.OFF.name)
                     ?.let(VideoSubtitleRemoveMode::valueOf)
-            }.getOrNull() ?: VideoSubtitleRemoveMode.OFF
+            }.getOrNull() ?: VideoSubtitleRemoveMode.OFF,
+            subtitleBandPreset = runCatching {
+                prefs.getString("subtitle_band_preset", SubtitleBandPreset.STANDARD.name)
+                    ?.let(SubtitleBandPreset::valueOf)
+            }.getOrNull() ?: SubtitleBandPreset.STANDARD,
+            convertHeicToJpeg = prefs.getBoolean("convert_heic_to_jpeg", false)
         )
     )
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
@@ -102,9 +118,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         refreshCookieStatuses()
         viewModelScope.launch {
-            delay(1500L)
+            val saved = withContext(Dispatchers.IO) { historyStore.load() }
+            if (saved.historyPosts.isNotEmpty() || saved.tasks.isNotEmpty()) {
+                _uiState.update { state ->
+                    val mergedHistory = if (state.historyPosts.isEmpty()) saved.historyPosts else state.historyPosts
+                    val mergedTasks = if (state.tasks.isEmpty()) saved.tasks else state.tasks
+                    val restoredCurrent = state.currentPost ?: mergedHistory.firstOrNull()
+                    state.copy(
+                        historyPosts = mergedHistory,
+                        tasks = mergedTasks,
+                        currentPost = restoredCurrent,
+                        detectedPlatform = restoredCurrent?.platform ?: state.detectedPlatform,
+                        previewItem = state.previewItem ?: restoredCurrent?.items?.firstOrNull()
+                    )
+                }
+            }
+            delay(1200L)
             checkForAppUpdate(manual = false)
         }
+    }
+
+    private fun persistHistorySnapshot() {
+        val snapshot = _uiState.value
+        val posts = snapshot.historyPosts
+        val tasks = snapshot.tasks
+        viewModelScope.launch(Dispatchers.IO) {
+            historyStore.save(posts, tasks)
+        }
+    }
+
+    override fun onCleared() {
+        val snapshot = _uiState.value
+        historyStore.save(snapshot.historyPosts, snapshot.tasks)
+        super.onCleared()
     }
 
     fun selectTab(tab: AppTab) {
@@ -155,11 +201,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun extractCurrentUrl() {
         val raw = _uiState.value.urlInput.trim()
         if (raw.isBlank()) {
-            _uiState.update { it.copy(extractError = "请先粘贴抖音、小红书、微信公众号/贴图、X 或 YouTube 链接") }
+            _uiState.update { it.copy(extractError = "请先粘贴抖音、小红书、B站、微博、微信公众号/贴图、X 或 YouTube 链接") }
             return
         }
         if (_uiState.value.isExtracting) return
 
+        val extractedUrls = LinkSanitizer.extractAllCleanUrls(raw)
         extractJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
@@ -169,41 +216,88 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     statusNotice = null
                 )
             }
-            val result = runCatching {
-                repository.extract(raw) { stage ->
-                    _uiState.update { it.copy(extractStageText = stage) }
-                }
-            }
-            result.onSuccess { post ->
-                _uiState.update { state ->
-                    val updatedHistory = listOf(post) + state.historyPosts.filterNot { it.id == post.id && it.platform == post.platform }.take(14)
-                    state.copy(
-                        isExtracting = false,
-                        extractStageText = "本地引擎解析中...",
-                        currentPost = post,
-                        historyPosts = updatedHistory,
-                        detectedPlatform = post.platform,
-                        previewItem = post.items.firstOrNull(),
-                        extractError = null
-                    )
-                }
-            }.onFailure { err ->
-                if (err is CancellationException) {
-                    _uiState.update {
-                        it.copy(
-                            isExtracting = false,
-                            extractStageText = "本地引擎解析中..."
-                        )
+            if (extractedUrls.size <= 1) {
+                val result = runCatching {
+                    repository.extract(raw) { stage ->
+                        _uiState.update { it.copy(extractStageText = stage) }
                     }
-                } else {
-                    _uiState.update {
-                        it.copy(
+                }
+                result.onSuccess { post ->
+                    _uiState.update { state ->
+                        val updatedHistory = (listOf(post) + state.historyPosts.filterNot { it.id == post.id && it.platform == post.platform })
+                            .take(LocalHistoryStore.MAX_HISTORY_POSTS)
+                        state.copy(
                             isExtracting = false,
                             extractStageText = "本地引擎解析中...",
-                            extractError = err.message ?: "解析失败，请检查网络或尝试登录对应平台"
+                            currentPost = post,
+                            historyPosts = updatedHistory,
+                            detectedPlatform = post.platform,
+                            previewItem = post.items.firstOrNull(),
+                            extractError = null
                         )
                     }
+                    persistHistorySnapshot()
+                }.onFailure { err ->
+                    if (err is CancellationException) {
+                        _uiState.update {
+                            it.copy(
+                                isExtracting = false,
+                                extractStageText = "本地引擎解析中..."
+                            )
+                        }
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                isExtracting = false,
+                                extractStageText = "本地引擎解析中...",
+                                extractError = err.message ?: "解析失败，请检查网络或尝试登录对应平台"
+                            )
+                        }
+                    }
                 }
+            } else {
+                var successCount = 0
+                var lastFailure: String? = null
+                extractedUrls.forEachIndexed { idx, singleUrl ->
+                    val badge = LinkSanitizer.detectPlatform(singleUrl).shortBadge
+                    _uiState.update {
+                        it.copy(extractStageText = "批量解析 (${idx + 1}/${extractedUrls.size}) · $badge...")
+                    }
+                    val res = runCatching {
+                        repository.extract(singleUrl) { stage ->
+                            _uiState.update {
+                                it.copy(extractStageText = "批量 (${idx + 1}/${extractedUrls.size}) $stage")
+                            }
+                        }
+                    }
+                    res.onSuccess { post ->
+                        successCount++
+                        _uiState.update { state ->
+                            val updatedHistory = (listOf(post) + state.historyPosts.filterNot { it.id == post.id && it.platform == post.platform })
+                                .take(LocalHistoryStore.MAX_HISTORY_POSTS)
+                            state.copy(
+                                currentPost = post,
+                                historyPosts = updatedHistory,
+                                detectedPlatform = post.platform,
+                                previewItem = post.items.firstOrNull()
+                            )
+                        }
+                    }.onFailure { err ->
+                        if (err is CancellationException) throw err
+                        lastFailure = err.message
+                    }
+                }
+                _uiState.update {
+                    it.copy(
+                        isExtracting = false,
+                        extractStageText = "本地引擎解析中...",
+                        extractError = if (successCount == 0) (lastFailure ?: "批量解析全部失败") else null,
+                        statusNotice = if (successCount > 0) {
+                            "批量解析完成：成功 $successCount/${extractedUrls.size} 条，已在左侧历史记录归档"
+                        } else null
+                    )
+                }
+                persistHistorySnapshot()
             }
         }
     }
@@ -218,6 +312,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 statusNotice = "已取消当前解析"
             )
         }
+    }
+
+    fun clearHistory() {
+        _uiState.update {
+            it.copy(
+                historyPosts = emptyList(),
+                statusNotice = "已清空最近提取记录"
+            )
+        }
+        persistHistorySnapshot()
     }
 
     fun selectHistoryPost(post: ExtractedPost) {
@@ -277,12 +381,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setLivePhotoSaveMode(mode: LivePhotoSaveMode) {
+        prefs.edit().putString("live_photo_save_mode", mode.name).apply()
         _uiState.update { it.copy(livePhotoSaveMode = mode) }
     }
 
     fun setVideoSubtitleRemoveMode(mode: VideoSubtitleRemoveMode) {
         prefs.edit().putString("subtitle_remove_mode", mode.name).apply()
         _uiState.update { it.copy(videoSubtitleRemoveMode = mode) }
+    }
+
+    fun setSubtitleBandPreset(preset: SubtitleBandPreset) {
+        prefs.edit().putString("subtitle_band_preset", preset.name).apply()
+        _uiState.update { it.copy(subtitleBandPreset = preset) }
+    }
+
+    fun setConvertHeicToJpeg(enabled: Boolean) {
+        prefs.edit().putBoolean("convert_heic_to_jpeg", enabled).apply()
+        _uiState.update { it.copy(convertHeicToJpeg = enabled) }
     }
 
     fun setFoldPreviewOverride(override: FoldPreviewOverride) {
@@ -320,17 +435,84 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             items = selected,
             livePhotoMode = state.livePhotoSaveMode,
             subtitleRemoveMode = state.videoSubtitleRemoveMode,
+            subtitleBandPreset = state.subtitleBandPreset,
+            convertHeicToJpeg = state.convertHeicToJpeg,
             onTaskCreated = { newTask ->
                 _uiState.update { s ->
                     s.copy(
-                        tasks = listOf(newTask) + s.tasks,
+                        tasks = (listOf(newTask) + s.tasks).take(LocalHistoryStore.MAX_TASKS),
                         statusNotice = "已加入 ${selected.size} 项下载任务（可在「任务」查看进度）"
                     )
                 }
+                persistHistorySnapshot()
             },
             onTaskUpdated = { taskId, transform ->
+                var transitionedToTerminal = false
                 _uiState.update { s ->
-                    s.copy(tasks = s.tasks.map { if (it.id == taskId) transform(it) else it })
+                    s.copy(
+                        tasks = s.tasks.map { old ->
+                            if (old.id != taskId) old
+                            else {
+                                val next = transform(old)
+                                if (old.status != next.status && (
+                                        next.status == DownloadStatus.COMPLETED ||
+                                            next.status == DownloadStatus.FAILED ||
+                                            next.status == DownloadStatus.CANCELLED
+                                        )
+                                ) {
+                                    transitionedToTerminal = true
+                                }
+                                next
+                            }
+                        }
+                    )
+                }
+                if (transitionedToTerminal) {
+                    persistHistorySnapshot()
+                }
+            }
+        )
+    }
+
+    fun cancelDownloadTask(taskId: String) {
+        coordinator.cancelTask(taskId) { id, transform ->
+            _uiState.update { s ->
+                s.copy(tasks = s.tasks.map { if (it.id == id) transform(it) else it })
+            }
+        }
+        persistHistorySnapshot()
+    }
+
+    fun retryDownloadTask(taskId: String) {
+        val state = _uiState.value
+        val target = state.tasks.firstOrNull { it.id == taskId } ?: return
+        coordinator.retryTask(
+            scope = viewModelScope,
+            task = target,
+            convertHeicToJpeg = state.convertHeicToJpeg,
+            onTaskUpdated = { id, transform ->
+                var transitionedToTerminal = false
+                _uiState.update { s ->
+                    s.copy(
+                        tasks = s.tasks.map { old ->
+                            if (old.id != id) old
+                            else {
+                                val next = transform(old)
+                                if (old.status != next.status && (
+                                        next.status == DownloadStatus.COMPLETED ||
+                                            next.status == DownloadStatus.FAILED ||
+                                            next.status == DownloadStatus.CANCELLED
+                                        )
+                                ) {
+                                    transitionedToTerminal = true
+                                }
+                                next
+                            }
+                        }
+                    )
+                }
+                if (transitionedToTerminal) {
+                    persistHistorySnapshot()
                 }
             }
         )
@@ -340,10 +522,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { state ->
             state.copy(
                 tasks = state.tasks.filterNot {
-                    it.status == DownloadStatus.COMPLETED || it.status == DownloadStatus.FAILED
+                    it.status == DownloadStatus.COMPLETED ||
+                        it.status == DownloadStatus.FAILED ||
+                        it.status == DownloadStatus.CANCELLED
                 }
             )
         }
+        persistHistorySnapshot()
     }
 
     fun openPlatformLogin(platform: PlatformType) {
@@ -372,7 +557,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             PlatformType.DOUYIN,
             PlatformType.XIAOHONGSHU,
             PlatformType.X_TWITTER,
-            PlatformType.YOUTUBE
+            PlatformType.YOUTUBE,
+            PlatformType.BILIBILI,
+            PlatformType.WEIBO
         ).associateWith { cookieVault.hasCookie(it) }
         _uiState.update { it.copy(cookieStatusMap = map) }
     }

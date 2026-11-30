@@ -97,6 +97,8 @@ class CookieVault(context: Context) {
             PlatformType.XIAOHONGSHU -> ".xiaohongshu.com"
             PlatformType.X_TWITTER -> ".x.com"
             PlatformType.YOUTUBE -> ".youtube.com"
+            PlatformType.BILIBILI -> ".bilibili.com"
+            PlatformType.WEIBO -> ".weibo.com"
             PlatformType.WECHAT, PlatformType.UNKNOWN -> return null
         }
         val file = File(cacheDir, "cookies_${platform.name.lowercase()}.txt")
@@ -140,6 +142,16 @@ class CookieVault(context: Context) {
             "https://www.youtube.com/",
             "https://accounts.google.com/"
         )
+        PlatformType.BILIBILI -> listOf(
+            "https://www.bilibili.com/",
+            "https://api.bilibili.com/",
+            "https://passport.bilibili.com/"
+        )
+        PlatformType.WEIBO -> listOf(
+            "https://m.weibo.cn/",
+            "https://weibo.com/",
+            "https://passport.weibo.cn/"
+        )
         PlatformType.WECHAT, PlatformType.UNKNOWN -> emptyList()
     }
 
@@ -148,6 +160,8 @@ class CookieVault(context: Context) {
         private val DOUYIN_AUTH_KEYS = setOf("sessionid", "sessionid_ss", "sid_tt", "uid_tt", "sid_guard")
         private val X_AUTH_KEYS = setOf("auth_token")
         private val YOUTUBE_AUTH_KEYS = setOf("SAPISID", "__Secure-3PSID", "__Secure-1PSID", "SID")
+        private val BILIBILI_AUTH_KEYS = setOf("SESSDATA", "bili_jct", "DedeUserID")
+        private val WEIBO_AUTH_KEYS = setOf("SUB", "SUBP")
 
         fun hasAuthenticatedCookieKeys(rawCookie: String, platform: PlatformType): Boolean {
             if (rawCookie.isBlank()) return false
@@ -168,6 +182,8 @@ class CookieVault(context: Context) {
                 PlatformType.DOUYIN -> DOUYIN_AUTH_KEYS
                 PlatformType.X_TWITTER -> X_AUTH_KEYS
                 PlatformType.YOUTUBE -> YOUTUBE_AUTH_KEYS
+                PlatformType.BILIBILI -> BILIBILI_AUTH_KEYS
+                PlatformType.WEIBO -> WEIBO_AUTH_KEYS
                 PlatformType.WECHAT, PlatformType.UNKNOWN -> return false
             }
             return presentKeys.any { key ->

@@ -1263,4 +1263,275 @@ object PlatformJsonParsers {
 
     private fun JsonElement.asObjectOrNull(): JsonObject? = this as? JsonObject
     private fun JsonElement.asArrayOrNull(): JsonArray? = this as? JsonArray
+
+    /**
+     * Parses Bilibili public `web-interface/view` API JSON into an [ExtractedPost] whose video
+     * streams are downloaded locally via `yt-dlp` (with quality & audio-only options).
+     */
+    fun parseBilibiliViewJson(
+        rawJson: String,
+        originalInput: String,
+        resolvedUrl: String
+    ): ExtractedPost {
+        val root = json.parseToJsonElement(rawJson).jsonObject
+        val code = root["code"]?.jsonPrimitive?.intOrNull ?: -1
+        if (code != 0) {
+            val msg = root["message"]?.jsonPrimitive?.contentOrNull ?: "B站接口返回异常 ($code)"
+            throw IllegalStateException(msg)
+        }
+        val data = root["data"]?.asObjectOrNull() ?: throw IllegalStateException("B站响应缺少 data 字段")
+        val bvid = data["bvid"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: LinkSanitizer.extractBilibiliBvid(resolvedUrl)
+            ?: data["aid"]?.jsonPrimitive?.longOrNull?.let { "av$it" }
+            ?: "bili_${System.currentTimeMillis()}"
+        val title = data["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            .ifBlank { "B站视频 ($bvid)" }
+        val desc = data["desc"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val pic = data["pic"]?.jsonPrimitive?.contentOrNull?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?.let { LinkSanitizer.normalizeHttps(it) }
+        val durationSec = data["duration"]?.jsonPrimitive?.longOrNull ?: 0L
+        val owner = data["owner"]?.asObjectOrNull()
+        val authorName = owner?.get("name")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val ownerMid = owner?.get("mid")?.jsonPrimitive?.longOrNull
+        val dimension = data["dimension"]?.asObjectOrNull()
+        val rawW = dimension?.get("width")?.jsonPrimitive?.intOrNull ?: 1920
+        val rawH = dimension?.get("height")?.jsonPrimitive?.intOrNull ?: 1080
+        val rotate = dimension?.get("rotate")?.jsonPrimitive?.intOrNull ?: 0
+        val (effectiveW, effectiveH) = if (rotate == 1) rawH to rawW else rawW to rawH
+
+        val canonicalVideoUrl = if (bvid.startsWith("BV", ignoreCase = true)) {
+            "https://www.bilibili.com/video/$bvid"
+        } else {
+            LinkSanitizer.normalizeHttps(resolvedUrl)
+        }
+        val qualityOptions = listOf(
+            QualityOption(
+                id = "bili_best",
+                label = "最佳画质 MP4 (4K / 1080P+)",
+                formatSelector = "bestvideo+bestaudio/best",
+                resolution = "原画 MP4"
+            ),
+            QualityOption(
+                id = "bili_1080p",
+                label = "1080P 高清 MP4",
+                formatSelector = "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best",
+                resolution = "1080P"
+            ),
+            QualityOption(
+                id = "bili_720p",
+                label = "720P 流畅 MP4",
+                formatSelector = "bestvideo[height<=720]+bestaudio/best[height<=720]/best",
+                resolution = "720P"
+            ),
+            QualityOption(
+                id = "bili_audio",
+                label = "仅提取音频 (M4A)",
+                formatSelector = "bestaudio/best",
+                isAudioOnly = true,
+                resolution = "M4A"
+            )
+        )
+        val item = MediaItem(
+            id = "${bvid}_v0",
+            index = 0,
+            kind = MediaKind.VIDEO,
+            title = title,
+            imageUrl = pic,
+            videoUrl = canonicalVideoUrl,
+            width = effectiveW,
+            height = effectiveH,
+            durationMs = durationSec * 1000L,
+            qualityOptions = qualityOptions,
+            selectedQualityId = qualityOptions.first().id,
+            requiresYtDlpDownload = true
+        )
+        return ExtractedPost(
+            id = bvid,
+            platform = PlatformType.BILIBILI,
+            originalInput = originalInput,
+            resolvedUrl = canonicalVideoUrl,
+            title = title,
+            caption = desc.ifBlank { title },
+            authorName = authorName,
+            authorHandle = ownerMid?.let { "UID $it" }.orEmpty(),
+            items = listOf(item),
+            engineUsed = "B站元数据 + yt-dlp 本地混流"
+        )
+    }
+
+    /**
+     * Parses `m.weibo.cn/statuses/show` or `weibo.com/ajax/statuses/show` JSON payloads.
+     * Supports multi-image posts, Weibo Live Photos (`videoSrc`/`video`), and MP4 videos.
+     */
+    fun parseWeiboStatusJson(
+        rawJson: String,
+        originalInput: String,
+        resolvedUrl: String
+    ): ExtractedPost {
+        val root = json.parseToJsonElement(rawJson).jsonObject
+        val okFlag = root["ok"]?.jsonPrimitive?.intOrNull
+        if (okFlag == 0) {
+            val msg = root["msg"]?.jsonPrimitive?.contentOrNull ?: "微博内容访问受限"
+            throw IllegalStateException(msg)
+        }
+        val statusObj = root["data"]?.asObjectOrNull() ?: root
+        val statusId = firstNonBlank(
+            statusObj["idstr"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            statusObj["mid"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            statusObj["id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            LinkSanitizer.extractWeiboStatusId(resolvedUrl).orEmpty(),
+            System.currentTimeMillis().toString()
+        )
+        val user = statusObj["user"]?.asObjectOrNull()
+        val authorName = user?.get("screen_name")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val authorHandle = user?.get("id")?.jsonPrimitive?.contentOrNull?.let { "@$it" }.orEmpty()
+
+        val rawText = firstNonBlank(
+            statusObj["text_raw"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            statusObj["longTextContent"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            statusObj["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        )
+        val cleanText = rawText
+            .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("""<[^>]+>"""), "")
+            .let(::decodeHtmlEntities)
+            .trim()
+        val title = cleanText.lineSequence().firstOrNull { it.isNotBlank() }?.take(60)
+            ?: if (authorName.isNotBlank()) "${authorName} 的微博" else "微博内容 ($statusId)"
+
+        val items = mutableListOf<MediaItem>()
+
+        // 1) m.weibo.cn `pics` array (includes livephoto `videoSrc`)
+        val picsArray = statusObj["pics"]?.asArrayOrNull().orEmpty().mapNotNull { it.asObjectOrNull() }
+        if (picsArray.isNotEmpty()) {
+            picsArray.forEachIndexed { idx, picObj ->
+                val largeObj = picObj["large"]?.asObjectOrNull()
+                val geoObj = largeObj?.get("geo")?.asObjectOrNull() ?: picObj["geo"]?.asObjectOrNull()
+                val imgUrl = firstNonBlank(
+                    largeObj?.get("url")?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    picObj["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                ).let { if (it.isBlank()) "" else LinkSanitizer.normalizeHttps(it) }
+                if (imgUrl.isNotBlank()) {
+                    val liveVideo = picObj["videoSrc"]?.jsonPrimitive?.contentOrNull?.trim()
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { LinkSanitizer.normalizeHttps(it) }
+                    val w = geoObj?.get("width")?.jsonPrimitive?.intOrNull ?: 0
+                    val h = geoObj?.get("height")?.jsonPrimitive?.intOrNull ?: 0
+                    val isLive = !liveVideo.isNullOrBlank() ||
+                        picObj["type"]?.jsonPrimitive?.contentOrNull.equals("livephoto", ignoreCase = true)
+                    items += MediaItem(
+                        id = "${statusId}_wb_p$idx",
+                        index = items.size,
+                        kind = if (isLive && !liveVideo.isNullOrBlank()) MediaKind.LIVE_PHOTO else MediaKind.IMAGE,
+                        title = if (isLive && !liveVideo.isNullOrBlank()) "实况照片 #${idx + 1}" else "微博原图 #${idx + 1}",
+                        imageUrl = imgUrl,
+                        videoUrl = liveVideo,
+                        width = w,
+                        height = h
+                    )
+                }
+            }
+        } else {
+            // 2) weibo.com/ajax `pic_ids` + `pic_infos`
+            val picInfos = statusObj["pic_infos"]?.asObjectOrNull()
+            if (picInfos != null) {
+                val orderedIds = statusObj["pic_ids"]?.asArrayOrNull()
+                    ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: picInfos.keys.toList()
+                orderedIds.forEachIndexed { idx, picId ->
+                    val info = picInfos[picId]?.asObjectOrNull() ?: return@forEachIndexed
+                    val chosen = info["largest"]?.asObjectOrNull()
+                        ?: info["original"]?.asObjectOrNull()
+                        ?: info["mw2000"]?.asObjectOrNull()
+                        ?: info["large"]?.asObjectOrNull()
+                        ?: info["bmiddle"]?.asObjectOrNull()
+                    val imgUrl = chosen?.get("url")?.jsonPrimitive?.contentOrNull?.trim()
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { LinkSanitizer.normalizeHttps(it) }
+                        ?: return@forEachIndexed
+                    val liveVideo = info["video"]?.jsonPrimitive?.contentOrNull?.trim()
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { LinkSanitizer.normalizeHttps(it) }
+                    val w = chosen["width"]?.jsonPrimitive?.intOrNull ?: 0
+                    val h = chosen["height"]?.jsonPrimitive?.intOrNull ?: 0
+                    val isLive = !liveVideo.isNullOrBlank() ||
+                        info["type"]?.jsonPrimitive?.contentOrNull.equals("livephoto", ignoreCase = true)
+                    items += MediaItem(
+                        id = "${statusId}_wb_i$idx",
+                        index = items.size,
+                        kind = if (isLive && !liveVideo.isNullOrBlank()) MediaKind.LIVE_PHOTO else MediaKind.IMAGE,
+                        title = if (isLive && !liveVideo.isNullOrBlank()) "实况照片 #${idx + 1}" else "微博原图 #${idx + 1}",
+                        imageUrl = imgUrl,
+                        videoUrl = liveVideo,
+                        width = w,
+                        height = h
+                    )
+                }
+            }
+        }
+
+        // 3) Video inside `page_info`
+        val pageInfo = statusObj["page_info"]?.asObjectOrNull()
+        val mediaInfo = pageInfo?.get("media_info")?.asObjectOrNull()
+        val urlsObj = pageInfo?.get("urls")?.asObjectOrNull() ?: mediaInfo?.get("urls")?.asObjectOrNull()
+        if (mediaInfo != null || urlsObj != null) {
+            val videoCandidates = buildList {
+                urlsObj?.values?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }?.forEach { add(it) }
+                listOf("mp4_1080p_mp4", "mp4_hd_url", "mp4_720p_mp4", "stream_url_hd", "mp4_sd_url", "stream_url", "h5_url")
+                    .mapNotNull { key -> (mediaInfo?.get(key) as? JsonPrimitive)?.contentOrNull }
+                    .forEach { add(it) }
+            }
+                .map { it.trim() }
+                .filter { it.startsWith("http", ignoreCase = true) }
+                .map { LinkSanitizer.normalizeHttps(it) }
+                .distinct()
+            if (videoCandidates.isNotEmpty()) {
+                val pagePicElem = pageInfo?.get("page_pic")
+                val coverUrl = firstNonBlank(
+                    (pagePicElem?.asObjectOrNull()?.get("url") as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                    (pagePicElem as? JsonPrimitive)?.contentOrNull.orEmpty()
+                ).let { if (it.isBlank()) null else LinkSanitizer.normalizeHttps(it) }
+                val durationSec = (mediaInfo?.get("duration") as? JsonPrimitive)?.longOrNull ?: 0L
+                val qOpts = listOf(
+                    QualityOption(
+                        id = "wb_best",
+                        label = "高清无水印 MP4",
+                        formatSelector = "direct:${videoCandidates.first()}",
+                        resolution = "MP4"
+                    )
+                )
+                items += MediaItem(
+                    id = "${statusId}_wb_vid",
+                    index = items.size,
+                    kind = MediaKind.VIDEO,
+                    title = "微博视频",
+                    imageUrl = coverUrl,
+                    videoUrl = videoCandidates.first(),
+                    backupVideoUrls = videoCandidates.drop(1),
+                    durationMs = durationSec * 1000L,
+                    qualityOptions = qOpts,
+                    selectedQualityId = qOpts.first().id
+                )
+            }
+        }
+
+        if (items.isEmpty()) {
+            throw IllegalStateException("该微博未包含可提取的原图、实况或视频")
+        }
+
+        return ExtractedPost(
+            id = statusId,
+            platform = PlatformType.WEIBO,
+            originalInput = originalInput,
+            resolvedUrl = LinkSanitizer.normalizeHttps(resolvedUrl),
+            title = title,
+            caption = cleanText.ifBlank { title },
+            authorName = authorName,
+            authorHandle = authorHandle,
+            items = items,
+            engineUsed = "微博原生媒体解析"
+        )
+    }
 }

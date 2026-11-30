@@ -372,4 +372,91 @@ class PlatformJsonParsersTest {
         )
         assertEquals("https://sns-img-bd.xhscdn.com/$token", post.items.single().imageUrl)
     }
+
+    @Test
+    fun parsesBilibiliViewJsonWithRotatedDimension() {
+        val biliJson = """
+            {
+              "code": 0,
+              "data": {
+                "bvid": "BV1xx411c7mD",
+                "title": "竖屏评测视频",
+                "desc": "FoldMedia B站解析",
+                "pic": "http://i0.hdslb.com/bfs/archive/cover.jpg",
+                "duration": 95,
+                "owner": { "mid": 10086, "name": "数码UP" },
+                "dimension": { "width": 1920, "height": 1080, "rotate": 1 }
+              }
+            }
+        """.trimIndent()
+
+        val post = PlatformJsonParsers.parseBilibiliViewJson(
+            biliJson,
+            "https://b23.tv/abc",
+            "https://www.bilibili.com/video/BV1xx411c7mD"
+        )
+        assertEquals(PlatformType.BILIBILI, post.platform)
+        assertEquals("BV1xx411c7mD", post.id)
+        assertEquals("数码UP", post.authorName)
+        val vid = post.items.single()
+        assertEquals(MediaKind.VIDEO, vid.kind)
+        assertEquals("https://i0.hdslb.com/bfs/archive/cover.jpg", vid.imageUrl)
+        assertEquals(1080, vid.width)
+        assertEquals(1920, vid.height)
+        assertEquals(95_000L, vid.durationMs)
+        assertTrue(vid.requiresYtDlpDownload)
+    }
+
+    @Test
+    fun parsesWeiboStatusJsonWithLivePhotoAndVideo() {
+        val weiboJson = """
+            {
+              "ok": 1,
+              "data": {
+                "idstr": "5012345678901234",
+                "text": "今日份 <a href='https://weibo.com'>实况</a><br/>与视频",
+                "user": { "id": 888, "screen_name": "博主甲" },
+                "pics": [
+                  {
+                    "type": "livephoto",
+                    "videoSrc": "http://livephoto.us.sinaimg.cn/001.mov",
+                    "large": {
+                      "url": "http://wx1.sinaimg.cn/large/img1.jpg",
+                      "geo": { "width": 1200, "height": 1600 }
+                    }
+                  },
+                  {
+                    "url": "http://wx2.sinaimg.cn/orj360/img2.jpg",
+                    "large": { "url": "http://wx2.sinaimg.cn/large/img2.jpg" }
+                  }
+                ],
+                "page_info": {
+                  "type": "video",
+                  "page_pic": { "url": "http://wx3.sinaimg.cn/large/vcover.jpg" },
+                  "media_info": {
+                    "duration": 18,
+                    "mp4_hd_url": "http://f.video.weibocdn.com/hd.mp4",
+                    "mp4_sd_url": "http://f.video.weibocdn.com/sd.mp4"
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+
+        val post = PlatformJsonParsers.parseWeiboStatusJson(
+            weiboJson,
+            "https://m.weibo.cn/detail/5012345678901234",
+            "https://m.weibo.cn/detail/5012345678901234"
+        )
+        assertEquals(PlatformType.WEIBO, post.platform)
+        assertEquals("博主甲", post.authorName)
+        assertEquals(3, post.items.size)
+        assertEquals(MediaKind.LIVE_PHOTO, post.items[0].kind)
+        assertEquals("https://wx1.sinaimg.cn/large/img1.jpg", post.items[0].imageUrl)
+        assertEquals("https://livephoto.us.sinaimg.cn/001.mov", post.items[0].videoUrl)
+        assertEquals(MediaKind.IMAGE, post.items[1].kind)
+        assertEquals("https://wx2.sinaimg.cn/large/img2.jpg", post.items[1].imageUrl)
+        assertEquals(MediaKind.VIDEO, post.items[2].kind)
+        assertEquals("https://f.video.weibocdn.com/hd.mp4", post.items[2].videoUrl)
+    }
 }

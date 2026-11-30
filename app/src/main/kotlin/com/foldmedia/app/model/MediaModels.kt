@@ -45,6 +45,20 @@ enum class PlatformType(
         loginUrl = "",
         cookieDomainHint = "weixin.qq.com"
     ),
+    BILIBILI(
+        displayName = "哔哩哔哩",
+        shortBadge = "B站",
+        accentColor = Color(0xFFFB7299),
+        loginUrl = "https://passport.bilibili.com/login",
+        cookieDomainHint = "bilibili.com"
+    ),
+    WEIBO(
+        displayName = "微博",
+        shortBadge = "微博",
+        accentColor = Color(0xFFE6162D),
+        loginUrl = "https://passport.weibo.cn/signin/login",
+        cookieDomainHint = "weibo.com"
+    ),
     UNKNOWN(
         displayName = "通用链接",
         shortBadge = "通用",
@@ -142,8 +156,19 @@ enum class VideoSubtitleRemoveMode(val label: String, val description: String) {
     ),
     CROP_BOTTOM(
         label = "裁切底部字幕区",
-        description = "无涂抹裁掉底部 14% 固定字幕区，保留原音轨"
+        description = "无涂抹裁掉底部指定高度的固定字幕区，保留原音轨"
     )
+}
+
+/** Adjustable bottom subtitle band height ratio used for FFmpeg removal and visual preview. */
+enum class SubtitleBandPreset(
+    val label: String,
+    val ratio: Float,
+    val description: String
+) {
+    COMPACT("紧凑 10%", 0.10f, "仅覆盖底部贴边单行字幕"),
+    STANDARD("标准 14%", 0.14f, "适合常规电影或双语底部字幕"),
+    TALL("加宽 20%", 0.20f, "覆盖底部双行大字幕或花字区")
 }
 
 enum class DownloadStatus(val label: String) {
@@ -152,6 +177,7 @@ enum class DownloadStatus(val label: String) {
     MERGING_LIVE_PHOTO("合成小米实况中"),
     SAVING_TO_GALLERY("写入系统相册"),
     COMPLETED("已保存到相册"),
+    CANCELLED("已取消"),
     FAILED("失败")
 }
 
@@ -162,10 +188,13 @@ data class DownloadTask(
     val item: MediaItem,
     val livePhotoSaveMode: LivePhotoSaveMode,
     val videoSubtitleRemoveMode: VideoSubtitleRemoveMode = VideoSubtitleRemoveMode.OFF,
+    val subtitleBandPreset: SubtitleBandPreset = SubtitleBandPreset.STANDARD,
+    val sourceUrl: String = "",
     val status: DownloadStatus,
     val progress: Float = 0f,
     val statusMessage: String = "",
     val savedDisplayPaths: List<String> = emptyList(),
+    val savedUris: List<String> = emptyList(),
     val errorMessage: String? = null,
     val createdAtMillis: Long = System.currentTimeMillis()
 )

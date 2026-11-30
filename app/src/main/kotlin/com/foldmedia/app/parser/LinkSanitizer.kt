@@ -20,12 +20,21 @@ object LinkSanitizer {
 
     /** Extracts the first clean HTTP/HTTPS URL from arbitrary share text. */
     fun extractCleanUrl(rawInput: String): String? {
+        return extractAllCleanUrls(rawInput).firstOrNull()
+    }
+
+    /** Extracts all unique clean HTTP/HTTPS URLs from multi-line or mixed share text. */
+    fun extractAllCleanUrls(rawInput: String): List<String> {
         val cleanedInput = rawInput
             .replace("\u200B", "")
             .replace("\uFEFF", "")
             .trim()
-        val rawMatch = urlRegex.find(cleanedInput)?.value ?: return null
-        return rawMatch.trimEnd(*trailingTrimChars)
+        if (cleanedInput.isBlank()) return emptyList()
+        return urlRegex.findAll(cleanedInput)
+            .map { it.value.trimEnd(*trailingTrimChars) }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .toList()
     }
 
     /** Detects which supported platform a URL belongs to. */
@@ -43,6 +52,11 @@ object LinkSanitizer {
                 host == "weixin.qq.com" || host.endsWith(".weixin.qq.com") ||
                 host == "mmbiz.qpic.cn" || host == "mmemoticon.qpic.cn" ||
                 host == "emoticon.qpic.cn" || host == "wx.qq.com" -> PlatformType.WECHAT
+            host.contains("bilibili.com") || host == "b23.tv" ||
+                host.endsWith(".b23.tv") || host.contains("bili2233.cn") -> PlatformType.BILIBILI
+            host == "weibo.com" || host.endsWith(".weibo.com") ||
+                host == "weibo.cn" || host.endsWith(".weibo.cn") ||
+                host == "t.cn" -> PlatformType.WEIBO
             else -> PlatformType.UNKNOWN
         }
     }
@@ -55,8 +69,11 @@ object LinkSanitizer {
             host == "xhslink.cn" ||
             host.endsWith(".xhslink.cn") ||
             host == "t.co" ||
+            host == "t.cn" ||
             host == "youtu.be" ||
             host == "b23.tv" ||
+            host.endsWith(".b23.tv") ||
+            host.contains("bili2233.cn") ||
             host == "dwz.cn" ||
             (host.contains("iesdouyin.com") && extractDouyinItemId(url) == null)
     }
@@ -187,6 +204,27 @@ object LinkSanitizer {
         if (pathMatch != null) return pathMatch.groupValues[1]
         val watchMatch = Regex("""[?&]v=([A-Za-z0-9_-]{6,})""").find(url)
         return watchMatch?.groupValues?.getOrNull(1)
+    }
+
+    fun extractBilibiliBvid(url: String): String? {
+        val match = Regex("""\b(BV[0-9A-Za-z]{10})\b""").find(url)
+        return match?.groupValues?.getOrNull(1)
+    }
+
+    fun extractBilibiliAvid(url: String): String? {
+        val pathMatch = Regex("""/video/av(\d+)""", RegexOption.IGNORE_CASE).find(url)
+        if (pathMatch != null) return pathMatch.groupValues[1]
+        val queryMatch = Regex("""[?&]aid=(\d+)""", RegexOption.IGNORE_CASE).find(url)
+        return queryMatch?.groupValues?.getOrNull(1)
+    }
+
+    fun extractWeiboStatusId(url: String): String? {
+        val mobileMatch = Regex("""weibo\.cn/(?:status|detail)/([A-Za-z0-9]+)""", RegexOption.IGNORE_CASE).find(url)
+        if (mobileMatch != null) return mobileMatch.groupValues[1]
+        val detailMatch = Regex("""weibo\.com/(?:detail|status)/([A-Za-z0-9]+)""", RegexOption.IGNORE_CASE).find(url)
+        if (detailMatch != null) return detailMatch.groupValues[1]
+        val userPostMatch = Regex("""weibo\.com/\d+/([A-Za-z0-9]+)""", RegexOption.IGNORE_CASE).find(url)
+        return userPostMatch?.groupValues?.getOrNull(1)
     }
 
     /** Ensures X/Twitter image URLs request original uncompressed quality (`name=orig`). */

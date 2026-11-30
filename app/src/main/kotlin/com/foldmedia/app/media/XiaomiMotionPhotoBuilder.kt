@@ -2,7 +2,10 @@ package com.foldmedia.app.media
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.os.Build
 import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 
 /**
@@ -14,12 +17,12 @@ object XiaomiMotionPhotoBuilder {
     private val XMP_NAMESPACE_HEADER = "http://ns.adobe.com/xap/1.0/\u0000".toByteArray(StandardCharsets.US_ASCII)
 
     /**
-     * Ensures raw image bytes (which from Douyin/Xiaohongshu may be WebP or PNG) are converted to JPEG
-     * before embedding Motion Photo XMP & trailing MP4 bytes.
+     * Ensures raw image bytes (which from Douyin/Xiaohongshu may be HEIC, AVIF, WebP or PNG) are
+     * converted to JPEG before embedding Motion Photo XMP & trailing MP4 bytes or saving as JPG.
      */
     fun ensureJpegBytes(rawImageBytes: ByteArray, quality: Int = 96): ByteArray {
         if (isJpeg(rawImageBytes)) return rawImageBytes
-        val bitmap = BitmapFactory.decodeByteArray(rawImageBytes, 0, rawImageBytes.size)
+        val bitmap = decodeBitmapCompat(rawImageBytes)
             ?: throw IllegalArgumentException("无法解码实况静态图，无法转换为 JPEG")
         return try {
             val out = ByteArrayOutputStream()
@@ -29,6 +32,19 @@ object XiaomiMotionPhotoBuilder {
         } finally {
             bitmap.recycle()
         }
+    }
+
+    private fun decodeBitmapCompat(rawImageBytes: ByteArray): Bitmap? {
+        BitmapFactory.decodeByteArray(rawImageBytes, 0, rawImageBytes.size)?.let { return it }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            return runCatching {
+                val source = ImageDecoder.createSource(ByteBuffer.wrap(rawImageBytes))
+                ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                }
+            }.getOrNull()
+        }
+        return null
     }
 
     fun isJpeg(bytes: ByteArray): Boolean {
