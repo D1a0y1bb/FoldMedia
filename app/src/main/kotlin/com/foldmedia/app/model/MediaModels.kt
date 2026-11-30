@@ -86,6 +86,8 @@ data class MediaItem(
     val qualityOptions: List<QualityOption> = emptyList(),
     val selectedQualityId: String? = null,
     val backupVideoUrls: List<String> = emptyList(),
+    /** Alternate image URLs tried when the primary image URL fails (for example CDN variants). */
+    val backupImageUrls: List<String> = emptyList(),
     val requiresYtDlpDownload: Boolean = false
 )
 

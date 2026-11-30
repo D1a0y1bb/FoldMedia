@@ -322,4 +322,54 @@ class PlatformJsonParsersTest {
         assertEquals("https://sns-webpic-qc.xhscdn.com/h5_dtl.jpg", post.items[0].imageUrl)
         assertEquals("https://sns-video-v6.xhscdn.com/live.mp4", post.items[0].videoUrl)
     }
+
+    @Test
+    fun buildsWatermarkFreeXiaohongshuImageUrlFromFileId() {
+        val token = "1040g2sg31k9abc123def456ghi789jkl012mno345"
+        val html = """
+            <html><body><script>window.__INITIAL_STATE__={"note":{"noteDetailMap":{"note1":{"note":{"noteId":"note1","type":"normal","title":"原图测试","desc":"","user":{"nickname":"作者"},"imageList":[{"width":1440,"height":1920,"fileId":"$token","urlDefault":"https://sns-webpic-qc.xhscdn.com/202601010000/abcdef1234567890abcdef1234567890/$token!nd_dft_wlteh_webp_3","infoList":[{"imageScene":"WB_DFT","url":"https://sns-webpic-qc.xhscdn.com/202601010000/abcdef1234567890abcdef1234567890/$token!nd_dft_wlteh_webp_3"}]}]}}}}};</script></body></html>
+        """.trimIndent()
+
+        val post = PlatformJsonParsers.parseXiaohongshuInitialState(
+            rawHtmlOrJson = html,
+            originalInput = "https://www.xiaohongshu.com/explore/note1",
+            resolvedUrl = "https://www.xiaohongshu.com/explore/note1"
+        )
+        val item = post.items.single()
+        assertEquals("https://sns-img-bd.xhscdn.com/$token", item.imageUrl)
+        assertEquals("https://ci.xiaohongshu.com/$token?imageView2/2/w/0/format/jpg/v3", item.backupImageUrls[0])
+        assertTrue(item.backupImageUrls.last().contains("!nd_dft_wlteh_webp_3"))
+    }
+
+    @Test
+    fun buildsWatermarkFreeXiaohongshuImageUrlFromDisplayUrlPath() {
+        val token = "0302bl013q38is9i74j011an5512g627ek"
+        val displayUrl = "https://sns-webpic-qc.xhscdn.com/202404121854/a7e6fa93538d17fa5da39ed6195557d7/$token!nd_dft_wlteh_webp_3"
+        val html = """
+            <html><body><script>window.__INITIAL_STATE__={"note":{"noteDetailMap":{"note2":{"note":{"noteId":"note2","type":"normal","title":"路径测试","desc":"","user":{"nickname":"作者"},"imageList":[{"width":1440,"height":1920,"urlDefault":"$displayUrl"}]}}}}};</script></body></html>
+        """.trimIndent()
+
+        val post = PlatformJsonParsers.parseXiaohongshuInitialState(
+            rawHtmlOrJson = html,
+            originalInput = "https://www.xiaohongshu.com/explore/note2",
+            resolvedUrl = "https://www.xiaohongshu.com/explore/note2"
+        )
+        assertEquals("https://sns-img-bd.xhscdn.com/$token", post.items.single().imageUrl)
+    }
+
+    @Test
+    fun preservesNotesPrePostPathWhenBuildingXiaohongshuImageUrl() {
+        val token = "notes_pre_post/1040g3k831chsvi310s704a7j5nkdj1mv2v81c8g"
+        val displayUrl = "http://sns-webpic-qc.xhscdn.com/202502091552/692128172967b167daf2193fb398949c/$token!nd_dft_wlteh_webp_3"
+        val html = """
+            <html><body><script>window.__INITIAL_STATE__={"note":{"noteDetailMap":{"note3":{"note":{"noteId":"note3","type":"normal","title":"特殊路径","desc":"","user":{"nickname":"作者"},"imageList":[{"width":3024,"height":4032,"urlDefault":"$displayUrl"}]}}}}};</script></body></html>
+        """.trimIndent()
+
+        val post = PlatformJsonParsers.parseXiaohongshuInitialState(
+            rawHtmlOrJson = html,
+            originalInput = "https://www.xiaohongshu.com/explore/note3",
+            resolvedUrl = "https://www.xiaohongshu.com/explore/note3"
+        )
+        assertEquals("https://sns-img-bd.xhscdn.com/$token", post.items.single().imageUrl)
+    }
 }

@@ -525,14 +525,15 @@ object PlatformJsonParsers {
         val videoStreamUrls = extractXhsVideoStreams(videoObj)
         if (noteType == "video" || (videoStreamUrls.isNotEmpty() && note["imageList"]?.asArrayOrNull().isNullOrEmpty())) {
             val firstImage = note["imageList"]?.asArrayOrNull()?.firstOrNull()?.asObjectOrNull()
-            val coverUrl = extractXhsImageUrl(firstImage)
+            val coverImages = extractXhsImageUrls(firstImage)
             if (videoStreamUrls.isNotEmpty()) {
                 items += MediaItem(
                     id = "${noteId}_video",
                     index = 0,
                     kind = MediaKind.VIDEO,
                     title = title.ifBlank { "小红书视频" },
-                    imageUrl = coverUrl,
+                    imageUrl = coverImages?.primary,
+                    backupImageUrls = coverImages?.backups.orEmpty(),
                     videoUrl = videoStreamUrls.first(),
                     backupVideoUrls = videoStreamUrls.drop(1),
                     width = firstImage?.get("width")?.jsonPrimitive?.intOrNull ?: 0,
@@ -546,7 +547,7 @@ object PlatformJsonParsers {
             val imageList = note["imageList"]?.asArrayOrNull().orEmpty()
             imageList.forEachIndexed { idx, el ->
                 val imgObj = el.asObjectOrNull() ?: return@forEachIndexed
-                val imgUrl = extractXhsImageUrl(imgObj) ?: return@forEachIndexed
+                val imageUrls = extractXhsImageUrls(imgObj) ?: return@forEachIndexed
                 val isLiveFlag = imgObj["livePhoto"]?.jsonPrimitive?.booleanOrNull == true
                 val liveStreams = extractXhsImageLiveStreams(imgObj)
                 val isLive = isLiveFlag || liveStreams.isNotEmpty()
@@ -556,7 +557,8 @@ object PlatformJsonParsers {
                     index = idx,
                     kind = if (isLive && liveStreams.isNotEmpty()) MediaKind.LIVE_PHOTO else MediaKind.IMAGE,
                     title = if (isLive && liveStreams.isNotEmpty()) "实况图 ${idx + 1}" else "原图 ${idx + 1}",
-                    imageUrl = imgUrl,
+                    imageUrl = imageUrls.primary,
+                    backupImageUrls = imageUrls.backups,
                     videoUrl = liveStreams.firstOrNull(),
                     backupVideoUrls = liveStreams.drop(1),
                     width = imgObj["width"]?.jsonPrimitive?.intOrNull ?: 0,
@@ -586,7 +588,20 @@ object PlatformJsonParsers {
         )
     }
 
-    private fun extractXhsImageUrl(imgObj: JsonObject?): String? {
+    private data class XhsImageUrls(
+        val primary: String,
+        val backups: List<String> = emptyList()
+    )
+
+    /**
+     * Resolves a Xiaohongshu image to its original CDN object.
+     *
+     * The display URLs in `infoList` / `urlDefault` carry an XHS image-processing suffix such as
+     * `!nd_dft_wlteh_webp_3`. Xiaohongshu decides per session whether to burn a watermark into
+     * those rendered URLs, so the same note can suddenly show a large centered logo. The stable
+     * `fileId` / `traceId` (or the path segment before `!`) addresses the original object instead.
+     */
+    private fun extractXhsImageUrls(imgObj: JsonObject?): XhsImageUrls? {
         if (imgObj == null) return null
         val infoList = imgObj["infoList"]?.asArrayOrNull().orEmpty()
         // Prefer WB_DFT (desktop default) or H5_DTL (mobile high-res detail), then first infoList entry
@@ -594,11 +609,64 @@ object PlatformJsonParsers {
         val preferredInfo = infoObjs.firstOrNull { it["imageScene"]?.jsonPrimitive?.contentOrNull == "WB_DFT" }
             ?: infoObjs.firstOrNull { it["imageScene"]?.jsonPrimitive?.contentOrNull == "H5_DTL" }
             ?: infoObjs.firstOrNull()
-        val raw = preferredInfo?.get("url")?.jsonPrimitive?.contentOrNull
+        val platformUrl = preferredInfo?.get("url")?.jsonPrimitive?.contentOrNull
             ?: imgObj["urlDefault"]?.jsonPrimitive?.contentOrNull
             ?: imgObj["url"]?.jsonPrimitive?.contentOrNull
             ?: imgObj["urlPre"]?.jsonPrimitive?.contentOrNull
-        return raw?.takeIf { it.isNotBlank() }?.let(LinkSanitizer::normalizeHttps)
+            ?: return null
+        val normalizedPlatformUrl = LinkSanitizer.normalizeHttps(platformUrl)
+
+        val token = listOf("fileId", "file_id", "traceId", "trace_id")
+            .firstNotNullOfOrNull { key ->
+                imgObj[key]?.jsonPrimitive?.contentOrNull?.let(::normalizeXhsImageToken)
+            }
+            ?: extractXhsImageToken(normalizedPlatformUrl)
+            ?: return XhsImageUrls(primary = normalizedPlatformUrl)
+
+        val cleanPrimary = "https://sns-img-bd.xhscdn.com/$token"
+        val cleanBackup = "https://ci.xiaohongshu.com/$token?imageView2/2/w/0/format/jpg/v3"
+        return XhsImageUrls(
+            primary = cleanPrimary,
+            // Keep the platform URL as the last resort so an unavailable clean CDN still downloads.
+            backups = listOf(cleanBackup, normalizedPlatformUrl)
+                .filterNot { it == cleanPrimary }
+                .distinct()
+        )
+    }
+
+    /** Accepts a raw `fileId`/`traceId` value or an XHS image URL and returns the CDN object token. */
+    private fun normalizeXhsImageToken(raw: String?): String? {
+        val value = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (value.startsWith("http://") || value.startsWith("https://") || value.startsWith("//")) {
+            return extractXhsImageToken(value)
+        }
+        val token = value.substringBefore('?').substringBefore('!').trim().trim('/')
+        return token.takeIf(::isValidXhsImageToken)
+    }
+
+    private fun extractXhsImageToken(url: String?): String? {
+        val normalized = url?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val withoutQuery = normalized.substringBefore('?').substringBefore('#')
+        val path = when {
+            withoutQuery.startsWith("//") -> withoutQuery.removePrefix("//").substringAfter('/', "")
+            withoutQuery.contains("://") -> withoutQuery.substringAfter("://").substringAfter('/', "")
+            else -> withoutQuery
+        }
+        val segments = path.split('/').filter { it.isNotBlank() }
+        if (segments.isEmpty()) return null
+        // XHS display URLs are shaped as <date bucket>/<hash>/<scene path>/<image id>!<spec>.
+        // Drop the first two CDN path segments and keep the rest; this preserves scene folders
+        // such as `notes_pre_post/` and `spectrum/` that are part of the original object key.
+        val tokenSegments = if (segments.size >= 3) segments.drop(2) else segments
+        val token = tokenSegments.joinToString("/").substringBefore('!').trim()
+        return token.takeIf(::isValidXhsImageToken)
+    }
+
+    private fun isValidXhsImageToken(token: String): Boolean {
+        if (token.length !in 16..120) return false
+        return token.split('/').all { part ->
+            part.isNotBlank() && part.all { ch -> ch.isLetterOrDigit() || ch == '_' || ch == '-' }
+        }
     }
 
     private fun extractXhsImageLiveStreams(imgObj: JsonObject): List<String> {

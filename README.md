@@ -9,6 +9,10 @@
   <img src="docs/images/fold-settings-dualpane.png" width="49%" alt="设置与多账号管理" />
 </p>
 
+## v1.0.6 修复亮点
+
+- **修复小红书图集/实况图片中间出现大号“小红书”水印**：不再直接保存 `urlDefault` / `infoList` 等网页展示图（带 `!nd_dft_wlteh_webp_3` 处理规格），改为从 `fileId` / `traceId` 提取原图 ID，经 `sns-img-bd.xhscdn.com` 原图 CDN 下载；并保留 `ci.xiaohongshu.com` 与平台原始地址两级回退。
+
 ## v1.0.2 升级亮点与实机截图
 
 - **修复全新安装 R8 混淆崩溃（`pf0`）**：为 `org.apache.commons.compress` 与 `org.apache.commons.io` 补齐 ProGuard 规则，解决首次安装解压本地引擎报错。

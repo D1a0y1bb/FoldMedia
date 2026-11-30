@@ -109,7 +109,7 @@ class DownloadManagerCoordinator(
         onTaskUpdated(taskId) {
             it.copy(status = DownloadStatus.DOWNLOADING, progress = 0.25f, statusMessage = "下载原图中...")
         }
-        val bytes = extractorRepository.downloadBinaryBytes(url, post.platform)
+        val bytes = downloadFirstAvailableBytes(listOf(url) + item.backupImageUrls, post.platform)
         onTaskUpdated(taskId) {
             it.copy(status = DownloadStatus.SAVING_TO_GALLERY, progress = 0.85f, statusMessage = "写入系统相册...")
         }
@@ -147,7 +147,7 @@ class DownloadManagerCoordinator(
         onTaskUpdated(taskId) {
             it.copy(status = DownloadStatus.DOWNLOADING, progress = 0.15f, statusMessage = "下载实况静态图...")
         }
-        val rawImageBytes = extractorRepository.downloadBinaryBytes(imgUrl, post.platform)
+        val rawImageBytes = downloadFirstAvailableBytes(listOf(imgUrl) + item.backupImageUrls, post.platform)
 
         onTaskUpdated(taskId) {
             it.copy(status = DownloadStatus.DOWNLOADING, progress = 0.45f, statusMessage = "下载实况动态流...")
